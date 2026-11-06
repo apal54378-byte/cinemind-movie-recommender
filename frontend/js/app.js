@@ -21,9 +21,8 @@ const App = {
     this.searchResults = document.getElementById('searchResults');
     this.recsContainer = document.getElementById('recommendations');
     this.recCount      = document.getElementById('recCount');
-    // bottom status ticker (hidden while showing search results)
-    this.ticker = document.getElementById('statusTicker');
     this.backHomeFab = document.getElementById('backHomeFab');
+    this.footerTopBtn = document.getElementById('footerTopBtn');
     // selected / hero
     this.heroBackdrop = document.getElementById('heroBackdrop');
     this.selPoster  = document.getElementById('selectedPoster');
@@ -51,17 +50,16 @@ const App = {
     this.recLab          = document.getElementById('recLab');
     this.recLabNavBtn    = document.getElementById('recLabNavBtn');
     this.recLabWsTitle   = document.getElementById('recLabWsTitle');
-    this.recLabWsSub     = document.getElementById('recLabWsSub');
     this.recLabWorkspace = document.getElementById('recLabWorkspace');
     this.recLabTab       = null;
     this.recLabActive    = false;
     this._reclabMeta = {
-      discovery:   { title: 'AI Discovery', sub: 'Describe a vibe in plain words — every pick is grounded in the real catalogue.' },
-      whatif:      { title: 'What-If', sub: 'Seed from a movie you like, then shift attribute sliders to re-rank the FAISS neighbourhood.' },
-      watchlist:   { title: 'My Watchlist', sub: 'Movies you saved for later — open any card for details.' },
-      preferences: { title: 'My Preferences', sub: 'Your taste profile: likes, dislikes, genres and themes derived from them.' },
-      insights:    { title: 'Recommendation Insights', sub: 'Stats and patterns built from your activity across CineMind.' },
-      history:     { title: 'Recommendation History', sub: 'A timeline of every search, recommendation and feedback event.' },
+      discovery:   { title: 'AI Discovery' },
+      whatif:      { title: 'What-If' },
+      watchlist:   { title: 'My Watchlist' },
+      preferences: { title: 'My Preferences' },
+      insights:    { title: 'Recommendation Insights' },
+      history:     { title: 'Recommendation History' },
     };
     // feature tool modal
     this.featureModal      = document.getElementById('featureModal');
@@ -121,6 +119,18 @@ const App = {
     if (this.backHomeFab) {
       this.backHomeFab.addEventListener('click', () => this._backHome());
     }
+    if (this.footerTopBtn) {
+      this.footerTopBtn.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+    }
+    document.querySelectorAll('[data-footer-home]').forEach(link => {
+      link.addEventListener('click', e => { e.preventDefault(); this._backHome(); });
+    });
+    document.querySelectorAll('[data-lab-tab]').forEach(link => {
+      link.addEventListener('click', e => { e.preventDefault(); this.openRecLabTab(link.dataset.labTab); });
+    });
+    document.querySelectorAll('[data-genre]').forEach(link => {
+      link.addEventListener('click', e => { e.preventDefault(); this.exploreGenre(link.dataset.genre); });
+    });
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape') {
         if (this.chatPanel.classList.contains('open')) this._toggleChat(false);
@@ -236,11 +246,10 @@ const App = {
       const el = document.getElementById(id);
       if (el) el.classList.toggle('hidden', !show);
     });
-    if (this.ticker) this.ticker.classList.toggle('hidden', !show);
     if (this.backHomeFab) this.backHomeFab.classList.toggle('hidden', show);
   },
 
-  // Back to the home screen (hide results + show home content + ticker)
+  // Back to the home screen (hide results + show home content)
   _backHome() {
     this._hideSections();
     this._closeRecLab();
@@ -256,13 +265,19 @@ const App = {
 
   openRecLab() {
     if (this.recLabActive) { this._backHome(); return; }
-    if (this.featureModal && !this.featureModal.classList.contains('hidden')) this._closeFeature();
-    this._hideSections();
-    this._toggleHome(false);
-    this.recLab.classList.remove('hidden');
-    if (this.recLabNavBtn) this.recLabNavBtn.classList.add('active');
-    this.recLabActive = true;
-    this.switchRecLabTab(this.recLabTab || 'discovery');
+    this.openRecLabTab(this.recLabTab || 'discovery');
+  },
+
+  openRecLabTab(tabKey) {
+    if (!this.recLabActive) {
+      if (this.featureModal && !this.featureModal.classList.contains('hidden')) this._closeFeature();
+      this._hideSections();
+      this._toggleHome(false);
+      this.recLab.classList.remove('hidden');
+      if (this.recLabNavBtn) this.recLabNavBtn.classList.add('active');
+      this.recLabActive = true;
+    }
+    this.switchRecLabTab(tabKey);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   },
 
@@ -277,10 +292,7 @@ const App = {
   // Seamless sub-tab switching — only the workspace re-renders, no page reload.
   switchRecLabTab(tabKey) {
     const meta = this._reclabMeta[tabKey];
-    if (meta) {
-      if (this.recLabWsTitle) this.recLabWsTitle.textContent = meta.title;
-      if (this.recLabWsSub) this.recLabWsSub.textContent = meta.sub;
-    }
+    if (meta && this.recLabWsTitle) this.recLabWsTitle.textContent = meta.title;
     document.querySelectorAll('.reclab-tab').forEach(btn =>
       btn.classList.toggle('active', btn.dataset.tab === tabKey)
     );
@@ -330,11 +342,38 @@ const App = {
     }
   },
 
-  _renderSearchResults(movies) {
+  _renderSearchResults(movies, heading) {
+    const headingEl = this.searchSec.querySelector('.section-title .title-glow');
+    if (headingEl) headingEl.textContent = heading || 'Search Results';
     this._hideSections();
     this.searchSec.classList.remove('hidden');
     this.searchResults.innerHTML = movies.map(m => this._movieCardHTML(m, false, true)).join('');
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  },
+
+  // Explore a genre from the footer without touching the search box.
+  async exploreGenre(genre) {
+    this._closeRecLab();
+    this._showLoading('Exploring ' + genre + ' movies…');
+    this._hideSections();
+    try {
+      const data = await API.movies(60, 'popularity', { genre, minVotes: 100 });
+      this._hideLoading();
+      const results = data.results || [];
+      if (!results.length) {
+        this._toggleHome(true);
+        this.welcomeSec.classList.remove('hidden');
+        Notifications.show('No ' + genre + ' movies found.', 'info');
+        return;
+      }
+      this._toggleHome(false);
+      this._renderSearchResults(results, genre + ' Movies');
+    } catch (err) {
+      this._hideLoading();
+      this._toggleHome(true);
+      this.welcomeSec.classList.remove('hidden');
+      this._showError(err.message);
+    }
   },
 
   // ---------- Show a movie + its recommendations ----------
@@ -847,9 +886,9 @@ const App = {
             ${chipList(disliked, 'disliked')}
           </div>
         </div>
-        <div class="feature-block-title">Preferred genres — derived from your likes</div>
+        <div class="feature-block-title">Preferred genres</div>
         ${chipList(genres, 'genre')}
-        <div class="feature-block-title">Preferred themes — derived from your likes</div>
+        <div class="feature-block-title">Preferred themes</div>
         ${chipList(themes, 'theme')}
         <div class="feature-actions">
           <button class="btn btn-ghost btn-sm" id="prefsResetBtn">Reset preferences</button>
@@ -954,7 +993,6 @@ const App = {
   openDiscovery() {
     const body = this._toolBody();
     body.innerHTML = `
-      <p class="feature-hint">Describe what you feel like watching in plain language. Every result is grounded in the real local catalogue — nothing is invented.</p>
       <form id="discoveryForm" class="feature-form">
         <input id="discoveryInput" type="text" placeholder="e.g. emotional sci-fi movies for a rainy night" autocomplete="off" />
         <button type="submit" class="btn btn-primary">Discover</button>
@@ -992,7 +1030,6 @@ const App = {
       ['scifi', 'Sci-Fi'], ['comedy', 'Comedy'], ['seriousness', 'Seriousness'],
     ];
     body.innerHTML = `
-      <p class="feature-hint">Seed from a movie you like, then shift the attribute sliders to see how the FAISS neighbourhood re-ranks. You can also type a phrase like “like Interstellar but more emotional”.</p>
       <form id="whatIfForm" class="feature-form">
         <div class="whatif-grid">
           <div class="whatif-left">
@@ -1055,7 +1092,6 @@ const App = {
     return `
       <div class="section-head">
         <h3 class="section-title"><span class="title-glow">What-If Results</span></h3>
-        <span class="section-note">re-ranked by attribute weights</span>
       </div>
       ${sel ? `<div class="feature-note">Seeded from <b>${Utils.esc(sel.Title)}</b></div>` : ''}
       ${weightsNote}

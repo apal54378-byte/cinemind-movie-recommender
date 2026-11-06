@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CineMind</title>
-  <link rel="stylesheet" href="css/style.css" />
-  <link rel="stylesheet" href="css/responsive.css" />
+  <link rel="stylesheet" href="css/style.css?v=20261106e" />
+  <link rel="stylesheet" href="css/responsive.css?v=20261106e" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -33,7 +33,7 @@
         </div>
         <div>
           <h1 class="brand-name"><span>Cine</span><span class="accent">Mind</span></h1>
-          <p class="brand-sub">Movie Discovery</p>
+          <!-- <p class="brand-sub">Movie Discovery</p> -->
         </div>
       </div>
 
@@ -79,7 +79,7 @@
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 3v18M3 12h18"/></svg>
             YOUR PICK
           </span>
-          <span class="hero-source">matched by the FAISS semantic engine</span>
+          <!-- <span class="hero-source">matched by the FAISS semantic engine</span> -->
         </div>
         <div class="hero-content">
           <div class="hero-poster-wrap">
@@ -148,12 +148,6 @@
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg>
               Ask the AI
             </button>
-          </div>
-          <div class="hero-try-row">
-            <span class="hero-try-label">Try&nbsp;:</span>
-            <button class="chip" data-search="Interstellar">Interstellar</button>
-            <button class="chip" data-search="Inception">Inception</button>
-            <button class="chip" data-search="The Dark Knight">Dark Knight</button>
           </div>
         </div>
       </div>
@@ -264,7 +258,7 @@
     <section id="welcomeSection" class="welcome hidden">
       <div class="welcome-content">
         <h2 class="welcome-title">Find Your Next<br/><span class="gradient-text">Favorite Movie</span></h2>
-        <p class="welcome-desc">Search from a catalogue of <strong id="welcomeCount">9,828</strong> films and discover similar movies using semantic AI.</p>
+        <!-- <p class="welcome-desc">Search from a catalogue of <strong id="welcomeCount">9,828</strong> films and discover similar movies using semantic AI.</p> -->
         <div class="welcome-suggestions">
           <span>Try:</span>
           <button class="chip" data-search="Interstellar">Interstellar</button>
@@ -278,15 +272,7 @@
     <section id="recLab" class="reclab-view hidden">
       <div class="reclab-inner">
         <div class="reclab-head">
-          <span class="modal-kicker">
-            <span class="modal-kicker-dot"></span>
-            RECOMMENDATION LAB
-          </span>
           <h2 class="reclab-title">Recommendation <span class="gradient-text">Lab</span></h2>
-          <p class="reclab-desc">
-            Six AI tools — AI Discovery, What-If, Watchlist, Preferences, Insights and History —
-            grouped in one workspace. Switch tools without ever reloading the page.
-          </p>
         </div>
 
         <div class="reclab-tabs" id="recLabTabs" role="tablist">
@@ -319,7 +305,6 @@
         <div class="reclab-workspace">
           <div class="reclab-ws-head">
             <span class="reclab-ws-title" id="recLabWsTitle">AI Discovery</span>
-            <span class="reclab-ws-sub" id="recLabWsSub">Describe a vibe in plain words — every pick is grounded in the real catalogue.</span>
           </div>
           <div class="reclab-ws-body" id="recLabWorkspace">
             <!-- active tool content rendered by app.js -->
@@ -444,8 +429,6 @@
             <h3><span>Cine</span><span class="chat-brand-accent">Mind</span></h3>
             <div class="chat-status-row">
               <span class="chat-status">● Online</span>
-              <span class="chat-divider">·</span>
-              <span class="chat-engine">FAISS powered</span>
             </div>
           </div>
           <button id="chatCloseBtn" class="chat-close">
@@ -487,27 +470,65 @@
     </div>
   </aside>
 
-  <!-- ============ STATUS TICKER (bottom) ============ -->
-  <div class="ticker" id="statusTicker" aria-hidden="true">
-    <div class="ticker-track">
-      <span>SEMANTIC SEARCH</span><i></i>
-      <span>FAISS POWERED</span><i></i>
-      <span>9,828 FILMS</span><i></i>
-      <span>384-D EMBEDDINGS</span><i></i>
-      <span>MOVIE MATCHING</span><i></i>
-      <span>DIRECTOR INSIGHTS</span><i></i>
-      <span>SEMANTIC SEARCH</span><i></i>
-      <span>FAISS POWERED</span><i></i>
-      <span>9,828 FILMS</span><i></i>
-      <span>384-D EMBEDDINGS</span><i></i>
-      <span>MOVIE MATCHING</span><i></i>
-      <span>DIRECTOR INSIGHTS</span><i></i>
-    </div>
-  </div>
-
   <!-- ============ FOOTER ============ -->
-  <footer class="footer">
-    <p>CineMind · Find the Right Story for Every Mood, Moment, and Movie Night.</p>
+  <footer class="site-footer" role="contentinfo">
+    <div class="footer-container">
+      <div class="footer-main">
+        <div class="footer-brand">
+          <a class="footer-brand-link" href="#" data-footer-home aria-label="CineMind home">
+            <span class="footer-logo" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+                <path d="M3 4h2.5l3 9 3-9h2.5l3 9 3-9H21v16h-2.5V9l-3 9h-2.5l-3-9v11H3z" fill="#ffffff"/>
+              </svg>
+            </span>
+            <span class="footer-name"><span>Cine</span><span class="footer-name-accent">Mind</span></span>
+          </a>
+          <p class="footer-description">Find the right story for every mood, moment, and movie night.</p>
+        </div>
+
+        <nav class="footer-nav" aria-label="Footer navigation">
+          <a href="#" data-footer-home>Explore</a>
+          <a href="#" data-lab-tab="discovery">AI Discovery</a>
+          <a href="#" data-lab-tab="watchlist">Watchlist</a>
+          <a href="#" data-lab-tab="history">History</a>
+        </nav>
+
+        <nav class="footer-social" aria-label="Social links">
+          <a href="https://www.instagram.com/_1__arjun__/" target="_blank" rel="noopener noreferrer">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="5"/>
+              <circle cx="12" cy="12" r="4"/>
+              <circle cx="17.5" cy="6.5" r="1.1" fill="currentColor" stroke="none"/>
+            </svg>
+            <span>Instagram</span>
+          </a>
+          <a href="https://www.linkedin.com/in/dev-arjunpal/" target="_blank" rel="noopener noreferrer">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M4.98 3.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5ZM3 9h4v12H3V9Zm7 0h3.8v1.64h.06c.53-1 1.83-2.06 3.77-2.06 4.03 0 4.78 2.65 4.78 6.1V21h-4v-5.5c0-1.31-.02-3-1.83-3-1.84 0-2.12 1.44-2.12 2.92V21h-4V9Z"/>
+            </svg>
+            <span>LinkedIn</span>
+          </a>
+          <a href="https://github.com/apal54378-byte" target="_blank" rel="noopener noreferrer">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 .5C5.65.5.5 5.65.5 12a11.5 11.5 0 0 0 7.86 10.92c.58.1.79-.25.79-.56v-2.17c-3.2.7-3.87-1.37-3.87-1.37-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.8 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+            </svg>
+            <span>GitHub</span>
+          </a>
+          <a href="mailto:apal54378@gmail.com">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="5" width="18" height="14" rx="2.5"/>
+              <path d="m3.5 7.5 8.5 6 8.5-6"/>
+            </svg>
+            <span>Email</span>
+          </a>
+        </nav>
+      </div>
+
+      <div class="footer-bottom">
+        <p class="footer-copyright">&copy; 2026 CineMind. All Rights Reserved.</p>
+        <p class="footer-credit">Developed by Arjun Pal.</p>
+      </div>
+    </div>
   </footer>
 
   <!-- ============ SCRIPTS ============ -->
@@ -580,6 +601,6 @@
   <script src="js/notifications.js"></script>
   <script src="js/utils.js"></script>
   <script src="js/api.js"></script>
-  <script src="js/app.js"></script>
+  <script src="js/app.js?v=20261106c"></script>
 </body>
 </html>

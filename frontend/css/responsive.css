@@ -5,6 +5,7 @@
 /* ---- Large desktop ---- */
 @media (min-width: 1400px) {
   .container { padding: 32px 48px 0; }
+  .brand-hero-inner { padding: 0 48px; }
   .movie-grid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 24px; }
   .hero-info h2 { font-size: 58px; }
   .rec-grid { grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); }
@@ -27,7 +28,7 @@
   .container { padding: 22px 24px 0; }
 
   .brand-hero { height: 66vh; min-height: 520px; }
-  .brand-hero-inner { padding: 0 30px; }
+  .brand-hero-inner { padding: 0 24px; }
   .brand-hero-title { font-size: 52px; }
   .brand-hero-slogan { font-size: 14px; }
 
@@ -76,7 +77,7 @@
   .ticker-track { gap: 24px; padding: 9px 0; }
 
   .brand-hero { height: auto; min-height: 560px; align-items: flex-start; padding-top: 34px; }
-  .brand-hero-inner { padding: 0 20px; }
+  .brand-hero-inner { padding: 0 16px; }
   .brand-hero-title { font-size: 44px; }
   .brand-hero-slogan { font-size: 13.5px; margin-bottom: 24px; }
   .hero-chips { gap: 12px; }
@@ -183,5 +184,69 @@
   .reclab-ws-head { padding: 18px 18px 0; }
   .reclab-ws-body { padding: 16px 18px 26px; }
   .reclab-ws-title { font-size: 17px; }
-  .reclab-ws-sub { font-size: 9.5px; }
+}
+
+/* ---- Footer responsiveness ---- */
+@media (max-width: 1080px) {
+  .footer-container { padding: 56px 32px 26px; }
+  .footer-main { gap: 32px; }
+  .footer-nav { gap: 22px; }
+  .footer-social { gap: 18px; }
+  .footer-nav a,
+  .footer-social a { font-size: 12.5px; }
+  .footer-description { max-width: 290px; }
+}
+
+@media (max-width: 900px) {
+  .site-footer { margin-top: 56px; }
+  .footer-container { padding: 48px 30px 24px; }
+  .footer-main {
+    grid-template-columns: 1fr 1fr;
+    gap: 32px;
+    padding-bottom: 36px;
+  }
+  .footer-brand {
+    grid-column: 1 / -1;
+    max-width: 440px;
+  }
+  .footer-nav {
+    justify-self: start;
+    flex-wrap: wrap;
+    padding-top: 0;
+    gap: 12px 26px;
+  }
+  .footer-social {
+    justify-self: end;
+    flex-wrap: wrap;
+    padding-top: 0;
+    gap: 12px 20px;
+  }
+  .footer-bottom { flex-wrap: wrap; }
+}
+
+@media (max-width: 600px) {
+  .site-footer { margin-top: 48px; }
+  .footer-container { padding: 42px 20px 22px; }
+  .footer-main {
+    grid-template-columns: 1fr;
+    gap: 28px;
+    padding-bottom: 30px;
+  }
+  .footer-brand {
+    grid-column: auto;
+    max-width: none;
+  }
+  .footer-nav,
+  .footer-social {
+    justify-self: start;
+    flex-wrap: wrap;
+  }
+  .footer-nav { gap: 12px 22px; }
+  .footer-social { gap: 12px 20px; }
+  .footer-bottom {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding-top: 18px;
+  }
 }
