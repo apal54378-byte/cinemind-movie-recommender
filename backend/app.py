@@ -84,6 +84,8 @@ class RecommendRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str
+    history: list[str] = []
+    exclude_titles: list[str] = []
 
 
 class WatchlistAddRequest(BaseModel):
@@ -334,7 +336,11 @@ def chat(req: ChatRequest):
         raise HTTPException(status_code=400, detail="Field 'message' is required.")
 
     try:
-        result = chatbot_module.chat(message)
+        result = chatbot_module.chat(
+            message,
+            history=req.history,
+            exclude_titles=req.exclude_titles,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Chatbot error: {e}")
 

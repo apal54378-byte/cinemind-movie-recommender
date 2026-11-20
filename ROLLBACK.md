@@ -9,8 +9,11 @@ Known-good markers:
 - Stable branch: `main`
 - Baseline tag: `baseline-v1`
 - Baseline commit: `201a007`
-- Feature branch: `feat/chat-upgrade`
+- Phase 1 branch: `feat/chat-upgrade`
 - Phase 1 checkpoint tag: `phase1-v1`
+- Phase 2 branch: `feat/chat-phase2`
+- Phase 2 base tag: `phase2-base`
+- Phase 2 checkpoint tag: `phase2-v1`
 - External backup: `C:\Users\arjun\AppData\Local\Temp\opencode\CineMind-Phase1-Backups\20261120-201655`
 
 Do not overwrite commits, delete tags, delete branches, or use `git reset --hard` or `git clean`.
@@ -66,6 +69,18 @@ To inspect what is being avoided:
 git log --oneline --decorate main..feat/chat-upgrade
 git diff main..feat/chat-upgrade
 ```
+
+## Rollback Phase 2
+
+Phase 2 lives only on `feat/chat-phase2`. To return to the polished Phase 1 state:
+
+```powershell
+git checkout feat/chat-upgrade
+git status --short
+& ".venv\Scripts\python.exe" -m unittest discover -s tests -v
+```
+
+The `phase2-base` tag marks the exact Phase 2 starting point if you need to inspect or compare it.
 
 ## Restore ignored data or model artifacts
 

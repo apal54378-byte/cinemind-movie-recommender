@@ -44,6 +44,8 @@ const App = {
     this.chatMessages = document.getElementById('chatMessages');
     this.chatForm     = document.getElementById('chatForm');
     this.chatInput    = document.getElementById('chatInput');
+    this.chatHistory = [];
+    this.chatExcludeTitles = [];
     this.heroExploreBtn = document.getElementById('heroExploreBtn');
     this.heroAIBtn      = document.getElementById('heroAIBtn');
     // recommendation lab (RecLab)
@@ -1112,9 +1114,9 @@ const App = {
 
   _welcomeChat() {
     this._addChatMessage('bot',
-      "Hi! I'm CineMind 🎬 Ask me things like " +
-      "'Suggest 5 movies like Interstellar' and I'll use the local " +
-      "recommendation engine to find similar films."
+      "Hi! I'm CineMind 🎬 Ask for a mood, genre, or a movie you like — " +
+      "'Suggest something funny', 'Aaj kuch thriller batao', or " +
+      "'5 movies like Interstellar'. Then try 'more action' or 'another one'."
     );
   },
 
@@ -1162,10 +1164,16 @@ const App = {
     this._addChatMessage('user', msg);
     const typing = this._addTyping();
     try {
-      const data = await API.chat(msg);
+      const data = await API.chat(msg, this.chatHistory, this.chatExcludeTitles);
       typing.remove();
+      this.chatHistory.push(msg);
+      this.chatHistory = this.chatHistory.slice(-5);
       this._addChatMessage('bot', data.reply || '(no reply)');
       if (data.recommendations && data.recommendations.length > 0) {
+        this.chatExcludeTitles = data.recommendations
+          .map(m => m.Title)
+          .filter(Boolean)
+          .slice(-20);
         this._addChatMessage('bot', 'Here are the movies I found:');
         this._addChatMovies(data.recommendations);
       }

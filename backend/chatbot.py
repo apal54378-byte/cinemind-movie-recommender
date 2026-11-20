@@ -97,6 +97,38 @@ _HINDI_LABELS = {
     "entertaining": "मनोरंजक",
 }
 
+_REFINEMENT_ANOTHER = re.compile(
+    r"\b(?:another|different|other|again|not these|aur kuch|kuch aur|koi aur|aur batao)\b",
+    re.I,
+)
+
+_WHATIF_QUERY_TERMS = {
+    "action": "action-packed",
+    "romance": "romantic",
+    "emotion": "emotional",
+    "scifi": "sci-fi",
+    "comedy": "funny comedy",
+    "seriousness": "dark intense",
+}
+
+_WHATIF_OPPOSITE_TERMS = {
+    "action": "light-hearted",
+    "romance": "action",
+    "emotion": "light-hearted",
+    "scifi": "grounded drama",
+    "comedy": "serious drama",
+    "seriousness": "light-hearted",
+}
+
+_WHATIF_OPPOSITE_WEIGHTS = {
+    "action": "seriousness",
+    "romance": "action",
+    "emotion": "seriousness",
+    "scifi": "seriousness",
+    "comedy": "seriousness",
+    "seriousness": "comedy",
+}
+
 # Only treat a number as a *count* when it is tied to movie/film-like
 # wording. This avoids misreading numbers that are part of a movie title,
 # e.g. "movies like 12 Angry Men" (the 12 belongs to the title).
@@ -397,15 +429,67 @@ def _movie_not_found_reply(title: str, language: str) -> str:
     return f"Sorry, I couldn't find a movie called '{title}' in the catalogue."
 
 
-def _seed_free_chat(mood: dict, requested_n: int, language: str) -> dict:
+def _normalise_title(title) -> str:
+    return str(title or "").strip().lower()
+
+
+def _filter_recommendations(recommendations, exclude_titles) -> list:
+    excluded = {_normalise_title(t) for t in (exclude_titles or []) if _normalise_title(t)}
+    if not excluded:
+        return recommendations
+    return [r for r in recommendations if _normalise_title(r.get("Title")) not in excluded]
+
+
+def _context_seed(history) -> str | None:
+    for message in reversed(history or []):
+        candidate = _extract_title(message)
+        if candidate and not _is_generic_candidate(candidate):
+            match = _best_title_match(candidate)
+            if match:
+                return match
+    return None
+
+
+def _context_mood(history):
+    for message in reversed(history or []):
+        mood = _seed_free_query(message)
+        if mood:
+            return mood
+    return None
+
+
+def _refinement_intent(text: str):
+    parsed = parse_whatif_phrase(text)
+    another = bool(_REFINEMENT_ANOTHER.search(text or ""))
+    if not parsed["adjustments"] and not another:
+        return None
+    return {
+        "adjustments": parsed["adjustments"],
+        "another": another,
+        "seed": parsed["seed"],
+    }
+
+
+def _query_with_adjustments(query: str, adjustments: dict) -> str:
+    terms = [query]
+    for dim, delta in adjustments.items():
+        term = _WHATIF_QUERY_TERMS.get(dim) if delta > 0 else _WHATIF_OPPOSITE_TERMS.get(dim)
+        if term and term not in terms:
+            terms.append(term)
+    return " ".join(terms[:4])
+
+
+def _seed_free_chat(mood: dict, requested_n: int, language: str,
+                    query=None, exclude_titles=None) -> dict:
+    limit = min(20, requested_n + len(exclude_titles or []))
     try:
-        recommendations = engine.discover_movies(mood["query"], requested_n)
+        recommendations = engine.discover_movies(query or mood["query"], limit)
     except Exception as exc:
         print(f"[CineMind] Discovery failed: {exc}")
         recommendations = []
     if not isinstance(recommendations, list):
         recommendations = []
-    recommendations = recommendations[:requested_n]
+    recommendations = _filter_recommendations(recommendations, exclude_titles)[:requested_n]
     return {
         "reply": _local_recommendation_reply(mood["label"], recommendations, language),
         "source_movie": None,
@@ -413,7 +497,67 @@ def _seed_free_chat(mood: dict, requested_n: int, language: str) -> dict:
     }
 
 
-def chat(user_message: str) -> dict:
+def _seed_based_refinement_chat(seed: str, adjustments: dict, requested_n: int,
+                                language: str, exclude_titles) -> dict | None:
+    limit = min(20, requested_n + len(exclude_titles or []))
+    selected = None
+    recommendations = []
+    if adjustments:
+        weights = {}
+        for dim, delta in adjustments.items():
+            if delta > 0:
+                weights[dim] = max(weights.get(dim, 0), delta)
+            else:
+                opposite = _WHATIF_OPPOSITE_WEIGHTS.get(dim)
+                if opposite:
+                    weights[opposite] = max(weights.get(opposite, 0), abs(delta))
+        if not weights:
+            weights = {"seriousness": 20}
+        try:
+            selected, recommendations = engine.what_if_recommendations(seed, weights, limit)
+        except Exception as exc:
+            print(f"[CineMind] What-If refinement failed: {exc}")
+    if selected is None:
+        try:
+            selected, recommendations = engine.get_recommended_movie_details(seed, limit)
+        except Exception as exc:
+            print(f"[CineMind] Seed refinement failed: {exc}")
+    if not isinstance(recommendations, list):
+        recommendations = []
+    recommendations = _filter_recommendations(recommendations, exclude_titles)[:requested_n]
+    if selected is None:
+        return None
+    return {
+        "reply": _local_recommendation_reply("refined", recommendations, language, selected),
+        "source_movie": selected,
+        "recommendations": recommendations,
+    }
+
+
+def _refinement_chat(user_message: str, intent: dict, history, requested_n: int,
+                     language: str, exclude_titles) -> dict | None:
+    current_seed = None
+    if intent["seed"] and not _is_generic_candidate(intent["seed"]):
+        current_seed = _best_title_match(intent["seed"])
+    seed = current_seed or _context_seed(history)
+    if seed:
+        result = _seed_based_refinement_chat(
+            seed, intent["adjustments"], requested_n, language, exclude_titles
+        )
+        if result is not None:
+            return result
+
+    mood = None
+    if intent["another"] and not intent["adjustments"]:
+        mood = _seed_free_query(user_message)
+    mood = mood or _context_mood(history)
+    if mood:
+        query = _query_with_adjustments(mood["query"], intent["adjustments"])
+        return _seed_free_chat(mood, requested_n, language, query, exclude_titles)
+    return None
+
+
+def chat(user_message: str, history=None, exclude_titles=None) -> dict:
     """
     Process a chatbot message.
 
@@ -424,10 +568,21 @@ def chat(user_message: str) -> dict:
         "recommendations": [ {...}, ... ]
       }
     """
+    history = [str(h) for h in (history or []) if str(h).strip()][-5:]
+    exclude_titles = [str(t) for t in (exclude_titles or []) if str(t).strip()][:20]
+
     # 1. Extract intent (title + count) — NO AI call for this.
     language = _detect_language(user_message)
     requested_n = _extract_count(user_message)
     title_candidate = _extract_title(user_message)
+
+    intent = _refinement_intent(user_message)
+    if intent:
+        refined = _refinement_chat(
+            user_message, intent, history, requested_n, language, exclude_titles
+        )
+        if refined is not None:
+            return refined
 
     matched_title = None
     if title_candidate and not _is_generic_candidate(title_candidate):
@@ -525,10 +680,18 @@ _WHATIF_DIM_ALIASES = {
     "grim":          "seriousness",
     "gritty":        "seriousness",
     "intense":       "seriousness",
+    "mind-blowing":  "seriousness",
+    "mindblowing":   "seriousness",
+    "zabardast":     "seriousness",
+    "scary":         "seriousness",
+    "horror":        "seriousness",
+    "thriller":      "seriousness",
+    "suspense":      "seriousness",
 }
 
 _WHATIF_INTENT = re.compile(
-    r"\b(want|need|crave|make it|turn it|go for|prefer|love|into|mix in|add)\b"
+    r"\b(want|need|crave|make it|turn it|go for|prefer|love|into|mix in|add|"
+    r"aur|kam|thoda|thodi|zara)\b"
 )
 
 
@@ -549,9 +712,12 @@ def parse_whatif_phrase(phrase: str) -> dict:
     for alias, dim in _WHATIF_DIM_ALIASES.items():
         if alias not in low:
             continue
-        if "more " + alias in low:
+        alias_pattern = re.escape(alias)
+        more_hit = re.search(r"\b(?:more|aur|thoda|thodi|zara)\s+" + alias_pattern, low)
+        less_hit = re.search(r"\b(?:less|kam)\s+" + alias_pattern, low)
+        if more_hit:
             adjustments[dim] = max(adjustments.get(dim, 0), 30)
-        elif "less " + alias in low:
+        elif less_hit:
             adjustments[dim] = min(adjustments.get(dim, 0), -30)
         elif has_intent:
             adjustments[dim] = max(adjustments.get(dim, 0), 20)
