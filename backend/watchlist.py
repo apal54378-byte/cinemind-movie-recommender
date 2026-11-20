@@ -87,5 +87,27 @@ def get_watchlist() -> list:
     return results
 
 
+def filter_entries(entries, genre=None, theme=None) -> list:
+    wanted_genre = str(genre or "").strip().lower()
+    wanted_theme = str(theme or "").strip().lower()
+    results = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if wanted_genre:
+            genres = {str(g).strip().lower() for g in engine.genre_list(entry.get("Genre"))}
+            if not any(wanted_genre in g or g in wanted_genre for g in genres if g):
+                continue
+        if wanted_theme:
+            themes = {
+                str(t).strip().lower()
+                for t in engine.themes_in_text(entry.get("Overview") or "")
+            }
+            if not any(wanted_theme in t or t in wanted_theme for t in themes if t):
+                continue
+        results.append(entry)
+    return results
+
+
 def watchlist_count() -> int:
     return len(_load())

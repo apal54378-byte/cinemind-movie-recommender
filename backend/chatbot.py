@@ -19,10 +19,13 @@ IMPORTANT DESIGN RULE (from the project spec):
 """
 
 import re
+from collections import Counter
 
 # Import the LOCAL recommendation engine — same module app.py uses.
 from . import recommendation_engine as engine
 from . import preferences as prefs
+from . import watchlist as watchlist_mod
+from . import mood_detector
 
 # The external AI provider is Groq (official `groq` SDK), configured and
 # created in one place: backend/llm.py. The key is never logged here.
@@ -96,10 +99,72 @@ _HINDI_LABELS = {
     "action": "एक्शन",
     "emotional": "भावुक",
     "entertaining": "मनोरंजक",
+    "fun": "मज़ेदार",
+    "relaxed": "आरामदायक",
+    "scary": "डरावनी",
+    "romantic": "रोमांटिक",
+    "suspenseful": "सस्पेंस",
 }
 
 _REFINEMENT_ANOTHER = re.compile(
     r"\b(?:another|different|other|again|not these|aur kuch|kuch aur|koi aur|aur batao)\b",
+    re.I,
+)
+
+_TASTE_PROFILE_RE = re.compile(
+    r"\b(?:movie\s+taste|taste\s+profile|my\s+taste|mera\s+(?:movie\s+)?taste|"
+    r"what\s+do\s+i\s+like|what\s+kind\s+of\s+(?:movies|films)\s+do\s+i\s+like|"
+    r"which\s+genres?\s+do\s+i\s+like|preferences?\s+summary|summari[sz]e\s+(?:my\s+)?preferences?|"
+    r"liked\s+movies|disliked\s+movies|like\s+ki\s+movies|dislike\s+ki\s+movies)\b"
+    r"|(?:\b(?:meri|my)\s+pasand\b.{0,40}\b(?:kya|kis|kaunse|about|bare|baare|summary|summarize|summarise)\b)",
+    re.I,
+)
+
+_WATCHLIST_RE = re.compile(
+    r"\b(?:watchlist|watch[-\s]?list|my\s+list|mere\s+list)\b", re.I
+)
+_WATCHLIST_EXCLUSION_RE = re.compile(
+    r"\b(?:not|exclude|excluding|except|without|avoid)\b.{0,40}\b(?:watchlist|watch[-\s]?list)\b",
+    re.I,
+)
+_WATCHLIST_FROM_RE = re.compile(
+    r"\b(?:watchlist|watch[-\s]?list|my\s+list|mere\s+list)\b\s+(?:se|from|me\s+se|mein\s+se)\b"
+    r"|\b(?:from|se)\s+(?:my|mere)\s+(?:watchlist|list)\b",
+    re.I,
+)
+_WATCHLIST_CHECK_RE = re.compile(
+    r"(?:\b(?:is|are|kya)\b.{0,60}\b(?:watchlist|watch[-\s]?list)\b.{0,30}\b(?:hai|there|included|contained)\b"
+    r"|\b(?:is|are|kya)\b.{0,80}\b(?:in|me|mein)\b.{0,40}\b(?:watchlist|watch[-\s]?list)\b"
+    r"|\b(?:watchlist|watch[-\s]?list)\b.{0,30}\b(?:contains|has|me\s+hai|mein\s+hai|hai\s+kya)\b)",
+    re.I,
+)
+_WATCHLIST_RECOMMEND_RE = re.compile(
+    r"\b(?:recommend|suggest|pick|choose|select|batao|bataiye|de)\b.{0,40}\b(?:watchlist|watch[-\s]?list|my\s+list|mere\s+list)\b"
+    r"|\b(?:watchlist|watch[-\s]?list|my\s+list|mere\s+list)\b.{0,40}\b(?:recommend|suggest|pick|choose|select|batao|bataiye|se)\b",
+    re.I,
+)
+_WATCHLIST_COUNT_RE = re.compile(
+    r"\b(?:how\s+many|count|kitni|kitne|number\s+of)\b", re.I
+)
+_WATCHLIST_SUMMARY_RE = re.compile(
+    r"\b(?:summary|summari[sz]e|overview|breakdown|analysis)\b", re.I
+)
+_WATCHLIST_GENRE_RE = re.compile(
+    r"\b(?:action|comedy|horror|thriller|romance|romantic|sci[-\s]?fi|scifi|emotional|drama|animation|documentary|mystery|fantasy)\b",
+    re.I,
+)
+_WATCHLIST_THEME_MAP = {
+    "romantic": "romance",
+    "emotional": "emotion",
+    "fun": "comedy",
+    "relaxed": "comedy",
+    "scary": "seriousness",
+    "suspenseful": "seriousness",
+    "mind_bending": "scifi",
+    "motivational": "seriousness",
+}
+_EXPLAIN_RE = re.compile(
+    r"\b(?:why|explain|reason|reasons|kyun|kyon|kisliye|kis\s+liye|kaise\s+chuna|kyun\s+chuna)\b",
     re.I,
 )
 
@@ -187,12 +252,35 @@ def _language_instruction(language: str) -> str:
     return "Reply in natural English."
 
 
-def _seed_free_query(text: str):
+def _legacy_seed_free_query(text: str):
     if not text:
         return None
     for pattern, label, query in _SEED_FREE_PATTERNS:
         if pattern.search(text):
             return {"label": label, "query": query}
+    return None
+
+
+def _seed_free_query(text: str):
+    legacy = _legacy_seed_free_query(text)
+    detected = mood_detector.detect(text)
+    if legacy:
+        if detected:
+            return {
+                **legacy,
+                "mood": detected["mood"],
+                "moods": detected["moods"],
+                "confidence": detected["confidence"],
+            }
+        return {**legacy, "mood": None, "moods": [], "confidence": 0.0}
+    if detected:
+        return {
+            "label": detected["label"],
+            "query": detected["query"],
+            "mood": detected["mood"],
+            "moods": detected["moods"],
+            "confidence": detected["confidence"],
+        }
     return None
 
 
@@ -634,6 +722,309 @@ def _refinement_chat(user_message: str, intent: dict, history, requested_n: int,
     return None
 
 
+def _taste_intent(text: str) -> bool:
+    return bool(_TASTE_PROFILE_RE.search(text or ""))
+
+
+def _taste_profile_chat(language: str) -> dict:
+    try:
+        profile = prefs.build_taste_profile()
+    except Exception as exc:
+        print(f"[CineMind] Taste profile unavailable: {exc}")
+        profile = None
+    if not profile or not profile.get("has_data"):
+        replies = {
+            "english": "I don't have enough taste information yet. Like a few movies and I'll summarize your profile.",
+            "hinglish": "Abhi mere paas aapke taste ki enough information nahi hai. Kuch movies ko like karo, phir main profile bana dunga.",
+            "hindi": "अभी आपकी पसंद के बारे में पर्याप्त जानकारी नहीं है। कुछ फ़िल्में लाइक करें, फिर मैं आपकी प्रोफ़ाइल बताऊँगा।",
+        }
+        return {"reply": replies.get(language, replies["english"]), "source_movie": None, "recommendations": []}
+
+    genres = ", ".join(
+        str(item.get("name") or "")
+        for item in profile.get("genres", [])[:5]
+        if item.get("name")
+    )
+    themes = ", ".join(
+        str(item.get("name") or "")
+        for item in profile.get("themes", [])[:5]
+        if item.get("name")
+    )
+    liked = ", ".join(profile.get("liked_titles", [])[:5])
+    disliked = ", ".join(profile.get("disliked_titles", [])[:5])
+    parts = []
+    if genres:
+        parts.append(f"Top genres: {genres}.")
+    if themes:
+        parts.append(f"Common themes: {themes}.")
+    if liked:
+        parts.append(f"Liked: {liked}.")
+    if disliked:
+        parts.append(f"Disliked: {disliked}.")
+    if not parts:
+        parts.append(f"You've liked {profile.get('total_likes', 0)} movies so far.")
+    if language == "hindi":
+        intro = "आपकी वर्तमान फ़िल्म पसंद इस तरह है।"
+    elif language == "hinglish":
+        intro = "Aapka current movie taste profile yeh hai."
+    else:
+        intro = "Here's your current movie taste profile."
+    return {
+        "reply": f"{intro} {' '.join(parts)}",
+        "source_movie": None,
+        "recommendations": [],
+    }
+
+
+def _watchlist_entry_title(entry) -> str:
+    return str(entry.get("Title") or entry.get("title") or "Untitled")
+
+
+def _watchlist_target(text: str):
+    value = str(text or "")
+    candidate = _extract_title(value)
+    if candidate and not _is_generic_candidate(candidate):
+        return candidate
+    patterns = (
+        r"\b(?:is|kya|are)\s+(.+?)\s+(?:in|me|mein)\s+(?:my|mere|the)?\s*watchlist\b",
+        r"\bwatchlist\b\s+(?:me|mein|contains|has)\s+(?:the\s+)?(.+?)(?:\s+(?:hai|kya|movie|film))?[?.!]*$",
+        r"\b(?:check|verify)\s+(?:if\s+)?(.+?)\s+(?:in|me|mein)\s+(?:my|mere)?\s*watchlist\b",
+    )
+    for pattern in patterns:
+        hit = re.search(pattern, value, re.I)
+        if not hit:
+            continue
+        candidate = hit.group(1).strip(" ?.,!\"'")
+        lowered = candidate.lower()
+        if candidate and not _is_generic_candidate(candidate) and lowered not in {"this", "that", "it", "yeh", "woh"}:
+            return candidate
+    return None
+
+
+def _watchlist_intent(text: str):
+    value = str(text or "")
+    if not _WATCHLIST_RE.search(value):
+        return None
+    explicit_from = bool(_WATCHLIST_FROM_RE.search(value))
+    if _WATCHLIST_EXCLUSION_RE.search(value) and not explicit_from:
+        return None
+    if _WATCHLIST_CHECK_RE.search(value):
+        return {"action": "check", "target": _watchlist_target(value)}
+    if _WATCHLIST_RECOMMEND_RE.search(value):
+        genre_hit = _WATCHLIST_GENRE_RE.search(value)
+        mood = _seed_free_query(value)
+        return {
+            "action": "recommend",
+            "genre": genre_hit.group(0) if genre_hit else None,
+            "theme": mood.get("mood") if mood else None,
+        }
+    if _WATCHLIST_COUNT_RE.search(value):
+        return {"action": "count"}
+    if _WATCHLIST_SUMMARY_RE.search(value):
+        return {"action": "summary"}
+    genre_hit = _WATCHLIST_GENRE_RE.search(value)
+    if genre_hit:
+        return {"action": "filter", "genre": genre_hit.group(0)}
+    mood = _seed_free_query(value)
+    if mood and mood.get("mood"):
+        return {"action": "filter", "theme": mood.get("mood")}
+    return {"action": "list"}
+
+
+def _watchlist_chat(intent, requested_n, language, exclude_titles, preference) -> dict:
+    try:
+        entries = watchlist_mod.get_watchlist()
+    except Exception as exc:
+        print(f"[CineMind] Watchlist unavailable: {exc}")
+        entries = []
+    entries = [entry for entry in entries if isinstance(entry, dict)]
+    if not entries:
+        replies = {
+            "english": "Your watchlist is empty. Add a few movies first and I can work with it.",
+            "hinglish": "Aapki watchlist khali hai. Pehle kuch movies add karo, phir main isse use karunga.",
+            "hindi": "आपकी वॉचलिस्ट खाली है। पहले कुछ फ़िल्में जोड़ें, फिर मैं इससे काम करूँगा।",
+        }
+        return {"reply": replies.get(language, replies["english"]), "source_movie": None, "recommendations": []}
+
+    action = intent.get("action")
+    if action == "check":
+        target = intent.get("target")
+        matched = _best_title_match(target) if target else None
+        if not matched:
+            replies = {
+                "english": "I couldn't identify that movie in the catalogue.",
+                "hinglish": "Wo movie catalogue mein identify nahi ho payi.",
+                "hindi": "वह फ़िल्म कैटलॉग में पहचानी नहीं जा सकी।",
+            }
+            return {"reply": replies.get(language, replies["english"]), "source_movie": None, "recommendations": []}
+        idx = engine.find_movie(matched)
+        row = engine.movie_metadata.iloc[idx].to_dict() if idx is not None else None
+        movie_id = row.get("movie_id") if row else None
+        if movie_id is not None:
+            in_list = watchlist_mod.is_in_watchlist(movie_id)
+        else:
+            in_list = any(
+                _normalise_title(_watchlist_entry_title(entry)) == _normalise_title(matched)
+                for entry in entries
+            )
+        if language == "hindi":
+            reply = f"हाँ, {matched} आपकी वॉचलिस्ट में है।" if in_list else f"नहीं, {matched} आपकी वॉचलिस्ट में नहीं है।"
+        elif language == "hinglish":
+            reply = f"Haan, {matched} aapki watchlist mein hai." if in_list else f"Nahi, {matched} aapki watchlist mein nahi hai."
+        else:
+            reply = f"Yes, {matched} is in your watchlist." if in_list else f"No, {matched} is not in your watchlist."
+        return {"reply": reply, "source_movie": None, "recommendations": []}
+
+    if action == "count":
+        count = len(entries)
+        if language == "hindi":
+            reply = f"आपकी वॉचलिस्ट में {count} फ़िल्में हैं।"
+        elif language == "hinglish":
+            reply = f"Aapki watchlist mein {count} movies hain."
+        else:
+            reply = f"Your watchlist has {count} movies."
+        return {"reply": reply, "source_movie": None, "recommendations": []}
+
+    if action == "summary":
+        counts = Counter()
+        for entry in entries:
+            for genre in engine.genre_list(entry.get("Genre")):
+                genre = str(genre).strip()
+                if genre:
+                    counts[genre] += 1
+        top = ", ".join(f"{genre} ({count})" for genre, count in counts.most_common(5))
+        if language == "hindi":
+            reply = f"आपकी वॉचलिस्ट में {len(entries)} फ़िल्में हैं। मुख्य श्रेणियाँ: {top or 'N/A'}."
+        elif language == "hinglish":
+            reply = f"Aapki watchlist mein {len(entries)} movies hain. Top genres: {top or 'N/A'}."
+        else:
+            reply = f"Your watchlist has {len(entries)} movies. Top genres: {top or 'N/A'}."
+        return {"reply": reply, "source_movie": None, "recommendations": []}
+
+    filtered = entries
+    if action in {"filter", "recommend"}:
+        genre = intent.get("genre")
+        theme = intent.get("theme")
+        if theme:
+            theme = _WATCHLIST_THEME_MAP.get(theme, theme)
+        if genre or theme:
+            filtered = watchlist_mod.filter_entries(entries, genre=genre, theme=theme)
+        if not filtered:
+            replies = {
+                "english": "No movies in your watchlist match that genre or theme.",
+                "hinglish": "Aapki watchlist mein is genre ya theme ki koi movie nahi mili.",
+                "hindi": "आपकी वॉचलिस्ट में इस श्रेणी या थीम की कोई फ़िल्म नहीं मिली।",
+            }
+            return {"reply": replies.get(language, replies["english"]), "source_movie": None, "recommendations": []}
+
+    if action == "filter":
+        names = ", ".join(_watchlist_entry_title(entry) for entry in filtered[:10])
+        if language == "hindi":
+            reply = f"आपकी वॉचलिस्ट से: {names}।"
+        elif language == "hinglish":
+            reply = f"Aapki watchlist se: {names}."
+        else:
+            reply = f"From your watchlist: {names}."
+        return {"reply": reply, "source_movie": None, "recommendations": filtered}
+
+    if action == "recommend":
+        filtered = _filter_recommendations(filtered, exclude_titles)
+        picks = _personalize_results(filtered, preference)[:requested_n]
+        if not picks:
+            replies = {
+                "english": "I couldn't pick anything new from your watchlist.",
+                "hinglish": "Aapki watchlist se koi nayi movie pick nahi ho payi.",
+                "hindi": "आपकी वॉचलिस्ट से कोई नई फ़िल्म चुनी नहीं जा सकी।",
+            }
+            return {"reply": replies.get(language, replies["english"]), "source_movie": None, "recommendations": []}
+        names = ", ".join(_watchlist_entry_title(entry) for entry in picks)
+        if language == "hindi":
+            reply = f"आपकी वॉचलिस्ट से: {names}।"
+        elif language == "hinglish":
+            reply = f"Aapki watchlist se: {names}."
+        else:
+            reply = f"From your watchlist: {names}."
+        return {"reply": reply, "source_movie": None, "recommendations": picks}
+
+    visible = entries[:10]
+    names = ", ".join(_watchlist_entry_title(entry) for entry in visible)
+    if language == "hindi":
+        reply = f"आपकी वॉचलिस्ट में {len(entries)} फ़िल्में हैं: {names}।"
+    elif language == "hinglish":
+        reply = f"Aapki watchlist mein {len(entries)} movies hain: {names}."
+    else:
+        reply = f"Your watchlist has {len(entries)} movies: {names}."
+    return {"reply": reply, "source_movie": None, "recommendations": visible}
+
+
+def _explain_intent(text: str) -> bool:
+    return bool(_EXPLAIN_RE.search(text or ""))
+
+
+def _explain_target(message, history, exclude_titles):
+    value = str(message or "")
+    candidate = _extract_title(value)
+    if candidate and not _is_generic_candidate(candidate):
+        matched = _best_title_match(candidate)
+        if matched:
+            return matched
+    pattern = r"\b(?:why|explain|kyun|kyon|kisliye|kis\s+liye)\s+(?:is|was|do\s+you|we|you)?\s*(.+)"
+    hit = re.search(pattern, value, re.I)
+    if hit:
+        candidate = hit.group(1).strip(" ?.,!\"'")
+        lowered = candidate.lower()
+        generic = any(word in lowered.split() for word in ("this", "that", "it", "yeh", "woh"))
+        if candidate and not generic and not _is_generic_candidate(candidate):
+            matched = _best_title_match(candidate)
+            if matched:
+                return matched
+    seed = _context_seed(history)
+    if seed:
+        return seed
+    for title in reversed(exclude_titles or []):
+        matched = _best_title_match(title)
+        if matched:
+            return matched
+    return None
+
+
+def _explain_chat(message, history, exclude_titles, language, preference) -> dict:
+    target = _explain_target(message, history, exclude_titles)
+    if not target:
+        replies = {
+            "english": "Tell me which movie you mean and I'll explain why it fits.",
+            "hinglish": "Bataiye aap kis movie ke baare mein poochh rahe hain, main reason samjhana dunga.",
+            "hindi": "बताइए आप किस फ़िल्म के बारे में पूछ रहे हैं, मैं कारण समझाऊँगा।",
+        }
+        return {"reply": replies.get(language, replies["english"]), "source_movie": None, "recommendations": []}
+    idx = engine.find_movie(target)
+    row = engine.movie_metadata.iloc[idx].to_dict() if idx is not None else None
+    if row is None:
+        return {
+            "reply": _movie_not_found_reply(target, language),
+            "source_movie": None,
+            "recommendations": [],
+        }
+    row = dict(row)
+    reasons = row.get("Reasons") if isinstance(row.get("Reasons"), dict) else None
+    if not reasons:
+        context = _context_mood(history)
+        if preference:
+            reasons = engine.build_reasons(row, row, preference["raw"])
+        else:
+            reasons = engine.build_discovery_reasons(context["query"] if context else target, row)
+    row["Reasons"] = reasons
+    reason_lines = [str(text) for text in reasons.get("reasons", [])[:4]]
+    title = str(row.get("Title") or target)
+    if language == "hindi":
+        reply = f"{title} क्यों उपयुक्त है: " + " ".join(reason_lines)
+    elif language == "hinglish":
+        reply = f"{title} kyun fit hai: " + " ".join(reason_lines)
+    else:
+        reply = f"Here's why {title} fits: " + " ".join(reason_lines)
+    return {"reply": reply, "source_movie": row, "recommendations": [row]}
+
+
 def chat(user_message: str, history=None, exclude_titles=None, personalized=False) -> dict:
     """
     Process a chatbot message.
@@ -653,6 +1044,20 @@ def chat(user_message: str, history=None, exclude_titles=None, personalized=Fals
     language = _detect_language(user_message)
     requested_n = _extract_count(user_message)
     title_candidate = _extract_title(user_message)
+
+    watchlist_intent = _watchlist_intent(user_message)
+    if watchlist_intent:
+        return _watchlist_chat(
+            watchlist_intent, requested_n, language, exclude_titles, preference
+        )
+
+    if _explain_intent(user_message):
+        return _explain_chat(
+            user_message, history, exclude_titles, language, preference
+        )
+
+    if _taste_intent(user_message):
+        return _taste_profile_chat(language)
 
     intent = _refinement_intent(user_message)
     if intent:
@@ -698,7 +1103,13 @@ def chat(user_message: str, history=None, exclude_titles=None, personalized=Fals
 
     mood = _seed_free_query(user_message)
     if mood:
-        return _seed_free_chat(mood, requested_n, language, preference=preference)
+        return _seed_free_chat(
+            mood,
+            requested_n,
+            language,
+            exclude_titles=exclude_titles,
+            preference=preference,
+        )
 
     reply = _ai_general_reply(user_message, language)
     return {"reply": reply, "source_movie": None, "recommendations": []}

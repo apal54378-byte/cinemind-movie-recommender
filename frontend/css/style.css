@@ -1933,6 +1933,16 @@ input { font-family: inherit; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.chat-movie .cm-why {
+  display: block;
+  padding: 0 8px 8px;
+  font-size: 9.5px;
+  line-height: 1.35;
+  color: #b9b9c2;
+}
+.msg.bot.insight { border-left: 3px solid var(--red-bright); padding-left: 12px; }
+.msg.bot.insight.watchlist { border-left-color: #ffc857; }
+.msg.bot.insight.explain { border-left-color: #7cc4ff; }
 
 .chat-suggestions {
   display: flex;

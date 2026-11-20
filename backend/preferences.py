@@ -18,6 +18,8 @@ read them directly on the next request.
 ============================================================
 """
 
+from collections import Counter
+
 from .storage import load_json, save_json, update_json, now_iso
 from . import recommendation_engine as engine
 
@@ -73,6 +75,84 @@ def _recompute_tags(prefs: dict) -> dict:
 def _themes_of(overview: str) -> list:
     """Theme labels present in an overview text (see engine.THEME_WORDS)."""
     return engine.themes_in_text(overview or "")
+
+
+def _profile_titles(entries) -> list:
+    titles = []
+    for entry in entries:
+        title = ""
+        if isinstance(entry, dict):
+            title = str(entry.get("title") or entry.get("Title") or "").strip()
+            if not title and entry.get("movie_id") is not None:
+                row = engine.get_movie_details(entry.get("movie_id"))
+                if row:
+                    title = str(row.get("Title") or "").strip()
+        elif entry is not None:
+            title = str(entry).strip()
+        if title:
+            titles.append(title)
+    return list(dict.fromkeys(titles))
+
+
+def _profile_counts(entries, kind: str) -> Counter:
+    counts = Counter()
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("movie_id") is None:
+            continue
+        row = engine.get_movie_details(entry.get("movie_id"))
+        if not row:
+            continue
+        if kind == "genre":
+            values = engine.genre_list(row.get("Genre"))
+        else:
+            values = engine.themes_in_text(row.get("Overview") or "")
+        for value in values:
+            value = str(value).strip()
+            if value:
+                counts[value] += 1
+    return counts
+
+
+def build_taste_profile(prefs=None) -> dict:
+    data = prefs if isinstance(prefs, dict) else get_preferences()
+    liked = data.get("liked_movies", [])
+    disliked = data.get("disliked_movies", [])
+    liked = liked if isinstance(liked, list) else []
+    disliked = disliked if isinstance(disliked, list) else []
+
+    genres = _profile_counts(liked, "genre")
+    themes = _profile_counts(liked, "theme")
+    if not genres:
+        for value in data.get("preferred_genres", []):
+            value = str(value).strip()
+            if value:
+                genres[value] += 0
+    if not themes:
+        for value in data.get("preferred_themes", []):
+            value = str(value).strip()
+            if value:
+                themes[value] += 0
+    for item in data.get("favorite_genres", []):
+        if not isinstance(item, dict):
+            continue
+        value = str(item.get("genre") or "").strip()
+        if value and value not in genres:
+            count = item.get("count")
+            genres[value] = int(count) if isinstance(count, (int, float)) else 0
+
+    liked_titles = _profile_titles(liked)
+    disliked_titles = _profile_titles(disliked)
+    genre_items = [{"name": g, "count": c} for g, c in genres.most_common(8)]
+    theme_items = [{"name": t, "count": c} for t, c in themes.most_common(8)]
+    return {
+        "total_likes": len([e for e in liked if isinstance(e, dict)]),
+        "total_dislikes": len([e for e in disliked if isinstance(e, dict)]),
+        "liked_titles": liked_titles[:8],
+        "disliked_titles": disliked_titles[:8],
+        "genres": genre_items,
+        "themes": theme_items,
+        "has_data": bool(liked_titles or disliked_titles or genre_items or theme_items),
+    }
 
 
 def get_preferences() -> dict:

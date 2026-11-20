@@ -402,6 +402,50 @@ def build_reasons(query_movie: dict, candidate_movie: dict,
     return {"factors": factors, "reasons": reasons}
 
 
+def build_discovery_reasons(query, candidate):
+    q = str(query or "").strip()
+    keywords = [kw for kw in _keywords_from(q) if len(kw) > 2]
+    q_themes = themes_in_text(q)
+    candidate_text = " ".join([
+        str(candidate.get("Title") or ""),
+        str(candidate.get("Overview") or ""),
+        str(candidate.get("Genre") or ""),
+    ]).lower()
+    matched_keywords = sorted({kw for kw in keywords if kw in candidate_text})
+    candidate_themes = themes_in_text(candidate.get("Overview") or "")
+    theme_overlap = sorted(set(q_themes) & set(candidate_themes))
+    genres = [str(g).strip() for g in genre_list(candidate.get("Genre")) if str(g).strip()]
+    relevance = _safe_float(candidate.get("Relevance"))
+    rating = _safe_float(candidate.get("Vote_Average"))
+
+    reasons = []
+    if matched_keywords:
+        reasons.append(f"Matches your search terms: {', '.join(matched_keywords[:4])}.")
+    if theme_overlap:
+        reasons.append(f"Matches the {', '.join(theme_overlap[:3])} mood.")
+    elif q_themes:
+        reasons.append(f"Related to the {', '.join(q_themes[:2])} theme.")
+    if genres:
+        reasons.append(f"Fits the {genres[0]} genre.")
+    if rating is not None and rating >= 7:
+        reasons.append(f"Strong audience rating ({rating:.1f}).")
+    if relevance is not None and relevance > 0:
+        reasons.append(f"Discovery relevance {relevance:.2f}.")
+    if not reasons:
+        reasons.append("Chosen from the local catalogue for this request.")
+    return {
+        "factors": {
+            "semantic": None,
+            "relevance": relevance,
+            "matched_keywords": matched_keywords,
+            "theme_overlap": theme_overlap,
+            "genres": genres,
+            "rating": rating,
+        },
+        "reasons": reasons,
+    }
+
+
 def _safe_float(val):
     if val is None:
         return None
@@ -701,6 +745,7 @@ def discover_movies(query: str, limit: int = 12) -> list:
             row = movie_metadata.iloc[idx].to_dict()
             row["Relevance"] = round(final, 4)
             row["Semantic_Score"] = round(sem, 4)
+            row["Reasons"] = build_discovery_reasons(q, row)
             results.append(row)
         results.sort(key=lambda r: r["Relevance"], reverse=True)
         return results[:limit]
@@ -729,10 +774,10 @@ def discover_movies(query: str, limit: int = 12) -> list:
         return []
     scored.sort(key=lambda t: t[0], reverse=True)
     top_raw = scored[0][0]
-    return [
-        {
-            **movie_metadata.iloc[i].to_dict(),
-            "Relevance": round(raw / top_raw, 4) if top_raw > 0 else 0,
-        }
-        for raw, i in scored[:limit]
-    ]
+    results = []
+    for raw, i in scored[:limit]:
+        row = movie_metadata.iloc[i].to_dict()
+        row["Relevance"] = round(raw / top_raw, 4) if top_raw > 0 else 0
+        row["Reasons"] = build_discovery_reasons(q, row)
+        results.append(row)
+    return results

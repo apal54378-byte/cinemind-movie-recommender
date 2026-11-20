@@ -1138,9 +1138,9 @@ const App = {
     );
   },
 
-  _addChatMessage(role, text) {
+  _addChatMessage(role, text, kind = '') {
     const el = document.createElement('div');
-    el.className = 'msg ' + role;
+    el.className = 'msg ' + role + (kind ? ' ' + kind : '');
     el.textContent = text;
     this.chatMessages.appendChild(el);
     this.chatMessages.scrollTop = this.chatMessages.scrollHeight;
@@ -1172,10 +1172,24 @@ const App = {
       card.innerHTML =
         `<img src="${poster}" alt="${Utils.esc(m.Title)}" onerror="this.src='${ph}'" />` +
         `<div class="cm-title">${Utils.esc(m.Title)}</div>`;
+      if (m.Reasons && Array.isArray(m.Reasons.reasons) && m.Reasons.reasons.length) {
+        const why = document.createElement('span');
+        why.className = 'cm-why';
+        why.textContent = m.Reasons.reasons[0];
+        card.appendChild(why);
+      }
       wrap.appendChild(card);
     });
     this.chatMessages.appendChild(wrap);
     this.chatMessages.scrollTop = this.chatMessages.scrollHeight;
+  },
+
+  _chatInsightKind(text) {
+    const value = String(text || '').toLowerCase();
+    if (value.includes('movie taste') || value.includes('taste profile') || value.includes('पसंद')) return 'insight taste';
+    if (value.includes('watchlist') || value.includes('वॉचलिस्ट')) return 'insight watchlist';
+    if (value.startsWith("here's why") || value.includes('kyun fit') || value.includes('क्यों उपयुक्त')) return 'insight explain';
+    return '';
   },
 
   async sendChat() {
@@ -1189,7 +1203,7 @@ const App = {
       typing.remove();
       this.chatHistory.push(msg);
       this.chatHistory = this.chatHistory.slice(-5);
-      this._addChatMessage('bot', data.reply || '(no reply)');
+      this._addChatMessage('bot', data.reply || '(no reply)', this._chatInsightKind(data.reply));
       if (data.recommendations && data.recommendations.length > 0) {
         this.chatExcludeTitles = data.recommendations
           .map(m => m.Title)
