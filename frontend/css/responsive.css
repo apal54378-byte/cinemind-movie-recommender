@@ -136,6 +136,7 @@
   .hero-poster { width: 126px; }
   .hero-info h2 { font-size: 24px; }
   .brand-hero-title { font-size: 31px; }
+  .chat-personalize-label { display: none; }
 }
 
 /* ---- Feature nav + tool modal responsiveness ---- */

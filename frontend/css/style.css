@@ -1794,6 +1794,58 @@ input { font-family: inherit; }
 }
 .chat-close:hover { background: var(--red-soft); color: #ffffff; }
 
+.chat-personalize {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+  flex-shrink: 0;
+}
+.chat-personalize input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+.chat-personalize-track {
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  background: #3a3b42;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  align-items: center;
+  padding: 2px;
+  transition: background 0.2s, border-color 0.2s;
+}
+.chat-personalize-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #8a8c94;
+  transition: transform 0.2s, background 0.2s;
+}
+.chat-personalize input:checked + .chat-personalize-track {
+  background: var(--grad);
+  border-color: transparent;
+}
+.chat-personalize input:checked + .chat-personalize-track .chat-personalize-thumb {
+  transform: translateX(13px);
+  background: #ffffff;
+}
+.chat-personalize input:focus-visible + .chat-personalize-track {
+  outline: 2px solid var(--red-bright);
+  outline-offset: 2px;
+}
+.chat-personalize-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: #8a8c94;
+  white-space: nowrap;
+}
+.chat-personalize input:checked ~ .chat-personalize-label { color: #e6e6e8; }
+
 .chat-messages {
   flex: 1;
   overflow-y: auto;

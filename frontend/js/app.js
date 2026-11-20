@@ -44,8 +44,17 @@ const App = {
     this.chatMessages = document.getElementById('chatMessages');
     this.chatForm     = document.getElementById('chatForm');
     this.chatInput    = document.getElementById('chatInput');
+    this.chatPersonalizeToggle = document.getElementById('chatPersonalizeToggle');
     this.chatHistory = [];
     this.chatExcludeTitles = [];
+    this.chatPersonalized = true;
+    try {
+      this.chatPersonalized = localStorage.getItem('cinemind.chatPersonalized') !== 'off';
+    } catch (e) {}
+    if (this.chatPersonalizeToggle) {
+      this.chatPersonalizeToggle.checked = this.chatPersonalized;
+      this.chatPersonalizeToggle.setAttribute('aria-checked', String(this.chatPersonalized));
+    }
     this.heroExploreBtn = document.getElementById('heroExploreBtn');
     this.heroAIBtn      = document.getElementById('heroAIBtn');
     // recommendation lab (RecLab)
@@ -179,6 +188,15 @@ const App = {
     });
     this.chatBackdrop.addEventListener('click', () => this._toggleChat(false));
     this.chatCloseBtn.addEventListener('click', () => this._toggleChat(false));
+    if (this.chatPersonalizeToggle) {
+      this.chatPersonalizeToggle.addEventListener('change', () => {
+        this.chatPersonalized = this.chatPersonalizeToggle.checked;
+        this.chatPersonalizeToggle.setAttribute('aria-checked', String(this.chatPersonalized));
+        try {
+          localStorage.setItem('cinemind.chatPersonalized', this.chatPersonalized ? 'on' : 'off');
+        } catch (e) {}
+      });
+    }
     // quick reply chips
     document.querySelectorAll('.quick-reply').forEach(chip => {
       chip.addEventListener('click', () => {
@@ -1164,7 +1182,7 @@ const App = {
     this._addChatMessage('user', msg);
     const typing = this._addTyping();
     try {
-      const data = await API.chat(msg, this.chatHistory, this.chatExcludeTitles);
+      const data = await API.chat(msg, this.chatHistory, this.chatExcludeTitles, this.chatPersonalized);
       typing.remove();
       this.chatHistory.push(msg);
       this.chatHistory = this.chatHistory.slice(-5);
