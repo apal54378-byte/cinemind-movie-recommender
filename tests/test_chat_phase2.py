@@ -138,6 +138,7 @@ class ChatRequestContractTests(unittest.TestCase):
             "more action",
             history=["Suggest 5 movies like Interstellar"],
             exclude_titles=["Gravity"],
+            personalized=False,
         )
         self.assertEqual(result, response)
 

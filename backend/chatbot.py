@@ -22,6 +22,7 @@ import re
 
 # Import the LOCAL recommendation engine — same module app.py uses.
 from . import recommendation_engine as engine
+from . import preferences as prefs
 
 # The external AI provider is Groq (official `groq` SDK), configured and
 # created in one place: backend/llm.py. The key is never logged here.
@@ -440,6 +441,74 @@ def _filter_recommendations(recommendations, exclude_titles) -> list:
     return [r for r in recommendations if _normalise_title(r.get("Title")) not in excluded]
 
 
+def _load_preferences(enabled: bool):
+    if not enabled:
+        return None
+    try:
+        raw = prefs.get_preferences()
+    except Exception as exc:
+        print(f"[CineMind] Preferences unavailable: {exc}")
+        return None
+    if not isinstance(raw, dict):
+        return None
+    genres = {
+        str(g).strip().lower()
+        for g in raw.get("preferred_genres", [])
+        if str(g).strip()
+    }
+    themes = {
+        str(t).strip().lower()
+        for t in raw.get("preferred_themes", [])
+        if str(t).strip()
+    }
+    if not genres and not themes:
+        return None
+    return {"raw": raw, "genres": genres, "themes": themes}
+
+
+def _genre_set(row: dict) -> set:
+    return {str(g).strip().lower() for g in engine.genre_list(row.get("Genre")) if str(g).strip()}
+
+
+def _theme_set(row: dict) -> set:
+    return {
+        str(t).strip().lower()
+        for t in engine.themes_in_text(row.get("Overview") or "")
+        if str(t).strip()
+    }
+
+
+def _personalize_results(recommendations, preference) -> list:
+    if not preference or not isinstance(recommendations, list):
+        return recommendations
+    scored = []
+    for item in recommendations:
+        if not isinstance(item, dict):
+            continue
+        row = dict(item)
+        genres = _genre_set(row)
+        themes = _theme_set(row)
+        genre_match = len(genres & preference["genres"]) / max(1, len(preference["genres"]))
+        theme_match = len(themes & preference["themes"]) / max(1, len(preference["themes"]))
+        base_value = (
+            row.get("Relevance")
+            if row.get("Relevance") is not None
+            else row.get("Final_Score")
+            if row.get("Final_Score") is not None
+            else row.get("Semantic_Score")
+        )
+        try:
+            base = float(base_value)
+        except (TypeError, ValueError):
+            base = 0.0
+        score = base + 0.25 * genre_match + 0.1 * theme_match
+        row["Preference_Match"] = round(genre_match, 4)
+        row["Personalized_Score"] = round(score, 4)
+        scored.append((score, row))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [row for _, row in scored]
+
+
 def _context_seed(history) -> str | None:
     for message in reversed(history or []):
         candidate = _extract_title(message)
@@ -480,7 +549,7 @@ def _query_with_adjustments(query: str, adjustments: dict) -> str:
 
 
 def _seed_free_chat(mood: dict, requested_n: int, language: str,
-                    query=None, exclude_titles=None) -> dict:
+                    query=None, exclude_titles=None, preference=None) -> dict:
     limit = min(20, requested_n + len(exclude_titles or []))
     try:
         recommendations = engine.discover_movies(query or mood["query"], limit)
@@ -489,7 +558,8 @@ def _seed_free_chat(mood: dict, requested_n: int, language: str,
         recommendations = []
     if not isinstance(recommendations, list):
         recommendations = []
-    recommendations = _filter_recommendations(recommendations, exclude_titles)[:requested_n]
+    recommendations = _filter_recommendations(recommendations, exclude_titles)
+    recommendations = _personalize_results(recommendations, preference)[:requested_n]
     return {
         "reply": _local_recommendation_reply(mood["label"], recommendations, language),
         "source_movie": None,
@@ -498,7 +568,8 @@ def _seed_free_chat(mood: dict, requested_n: int, language: str,
 
 
 def _seed_based_refinement_chat(seed: str, adjustments: dict, requested_n: int,
-                                language: str, exclude_titles) -> dict | None:
+                                language: str, exclude_titles,
+                                preference=None) -> dict | None:
     limit = min(20, requested_n + len(exclude_titles or []))
     selected = None
     recommendations = []
@@ -519,12 +590,18 @@ def _seed_based_refinement_chat(seed: str, adjustments: dict, requested_n: int,
             print(f"[CineMind] What-If refinement failed: {exc}")
     if selected is None:
         try:
-            selected, recommendations = engine.get_recommended_movie_details(seed, limit)
+            if preference:
+                selected, recommendations = engine.recommend_personalized(
+                    seed, limit, preference["raw"]
+                )
+            else:
+                selected, recommendations = engine.get_recommended_movie_details(seed, limit)
         except Exception as exc:
             print(f"[CineMind] Seed refinement failed: {exc}")
     if not isinstance(recommendations, list):
         recommendations = []
-    recommendations = _filter_recommendations(recommendations, exclude_titles)[:requested_n]
+    recommendations = _filter_recommendations(recommendations, exclude_titles)
+    recommendations = _personalize_results(recommendations, preference)[:requested_n]
     if selected is None:
         return None
     return {
@@ -535,14 +612,14 @@ def _seed_based_refinement_chat(seed: str, adjustments: dict, requested_n: int,
 
 
 def _refinement_chat(user_message: str, intent: dict, history, requested_n: int,
-                     language: str, exclude_titles) -> dict | None:
+                     language: str, exclude_titles, preference=None) -> dict | None:
     current_seed = None
     if intent["seed"] and not _is_generic_candidate(intent["seed"]):
         current_seed = _best_title_match(intent["seed"])
     seed = current_seed or _context_seed(history)
     if seed:
         result = _seed_based_refinement_chat(
-            seed, intent["adjustments"], requested_n, language, exclude_titles
+            seed, intent["adjustments"], requested_n, language, exclude_titles, preference
         )
         if result is not None:
             return result
@@ -553,11 +630,11 @@ def _refinement_chat(user_message: str, intent: dict, history, requested_n: int,
     mood = mood or _context_mood(history)
     if mood:
         query = _query_with_adjustments(mood["query"], intent["adjustments"])
-        return _seed_free_chat(mood, requested_n, language, query, exclude_titles)
+        return _seed_free_chat(mood, requested_n, language, query, exclude_titles, preference)
     return None
 
 
-def chat(user_message: str, history=None, exclude_titles=None) -> dict:
+def chat(user_message: str, history=None, exclude_titles=None, personalized=False) -> dict:
     """
     Process a chatbot message.
 
@@ -570,6 +647,7 @@ def chat(user_message: str, history=None, exclude_titles=None) -> dict:
     """
     history = [str(h) for h in (history or []) if str(h).strip()][-5:]
     exclude_titles = [str(t) for t in (exclude_titles or []) if str(t).strip()][:20]
+    preference = _load_preferences(personalized)
 
     # 1. Extract intent (title + count) — NO AI call for this.
     language = _detect_language(user_message)
@@ -579,7 +657,7 @@ def chat(user_message: str, history=None, exclude_titles=None) -> dict:
     intent = _refinement_intent(user_message)
     if intent:
         refined = _refinement_chat(
-            user_message, intent, history, requested_n, language, exclude_titles
+            user_message, intent, history, requested_n, language, exclude_titles, preference
         )
         if refined is not None:
             return refined
@@ -590,9 +668,20 @@ def chat(user_message: str, history=None, exclude_titles=None) -> dict:
 
     if matched_title:
         # 2. Call the LOCAL recommendation engine.
-        selected, recommendations = engine.get_recommended_movie_details(
-            matched_title, requested_n
-        )
+        if preference:
+            try:
+                selected, recommendations = engine.recommend_personalized(
+                    matched_title, requested_n, preference["raw"]
+                )
+            except Exception as exc:
+                print(f"[CineMind] Personalized recommendations failed: {exc}")
+                selected, recommendations = engine.get_recommended_movie_details(
+                    matched_title, requested_n
+                )
+        else:
+            selected, recommendations = engine.get_recommended_movie_details(
+                matched_title, requested_n
+            )
         if selected is None:
             return {
                 "reply": _movie_not_found_reply(matched_title, language),
@@ -609,7 +698,7 @@ def chat(user_message: str, history=None, exclude_titles=None) -> dict:
 
     mood = _seed_free_query(user_message)
     if mood:
-        return _seed_free_chat(mood, requested_n, language)
+        return _seed_free_chat(mood, requested_n, language, preference=preference)
 
     reply = _ai_general_reply(user_message, language)
     return {"reply": reply, "source_movie": None, "recommendations": []}

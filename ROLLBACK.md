@@ -14,6 +14,9 @@ Known-good markers:
 - Phase 2 branch: `feat/chat-phase2`
 - Phase 2 base tag: `phase2-base`
 - Phase 2 checkpoint tag: `phase2-v1`
+- Phase 3 branch: `feat/chat-personalization`
+- Phase 3 base tag: `phase3-base`
+- Phase 3 checkpoint tag: `phase3-v1`
 - External backup: `C:\Users\arjun\AppData\Local\Temp\opencode\CineMind-Phase1-Backups\20261120-201655`
 
 Do not overwrite commits, delete tags, delete branches, or use `git reset --hard` or `git clean`.
@@ -81,6 +84,18 @@ git status --short
 ```
 
 The `phase2-base` tag marks the exact Phase 2 starting point if you need to inspect or compare it.
+
+## Rollback Phase 3
+
+Phase 3 lives only on `feat/chat-personalization`. To return to the Phase 2 state:
+
+```powershell
+git checkout feat/chat-phase2
+git status --short
+& ".venv\Scripts\python.exe" -m unittest discover -s tests -v
+```
+
+The `phase3-base` tag marks the exact Phase 3 starting point. Direct API calls are unchanged unless `personalized: true` is sent; the bundled frontend enables it by default.
 
 ## Restore ignored data or model artifacts
 

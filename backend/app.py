@@ -86,6 +86,7 @@ class ChatRequest(BaseModel):
     message: str
     history: list[str] = []
     exclude_titles: list[str] = []
+    personalized: bool = False
 
 
 class WatchlistAddRequest(BaseModel):
@@ -340,6 +341,7 @@ def chat(req: ChatRequest):
             message,
             history=req.history,
             exclude_titles=req.exclude_titles,
+            personalized=req.personalized,
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Chatbot error: {e}")

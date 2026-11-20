@@ -88,8 +88,8 @@ const API = {
     return this._fetch('/movie/' + encodeURIComponent(movieId));
   },
 
-  // POST /chat  {message, history?, exclude_titles?}
-  async chat(message, history = [], excludeTitles = []) {
+  // POST /chat  {message, history?, exclude_titles?, personalized?}
+  async chat(message, history = [], excludeTitles = [], personalized = true) {
     return this._fetch('/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -97,6 +97,7 @@ const API = {
         message,
         history,
         exclude_titles: excludeTitles,
+        personalized,
       }),
     });
   },
