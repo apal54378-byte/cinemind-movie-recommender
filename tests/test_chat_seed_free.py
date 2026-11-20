@@ -51,6 +51,7 @@ class SeedFreeChatTests(unittest.TestCase):
     def test_mood_requests_use_discovery_without_llm(self):
         cases = [
             ("Suggest something funny.", "funny comedy movies", "english"),
+            ("Suggest something light.", "light-hearted relaxing movies", "english"),
             ("Recommend a thriller.", "thriller suspense movies", "english"),
             ("I am feeling bored.", "entertaining fun movies", "english"),
             ("I want an emotional movie.", "emotional movies", "english"),
@@ -87,6 +88,19 @@ class SeedFreeChatTests(unittest.TestCase):
         self.assertEqual(result["recommendations"], self.discover.return_value[:3])
         self.assertIn("Movie C", result["reply"])
         self.assertNotIn("Movie D", result["reply"])
+
+    def test_transliterated_filler_is_not_treated_as_a_seed(self):
+        with mock.patch.object(chatbot, "_best_title_match", return_value="Karo") as match:
+            result = chatbot.chat("Kuch emotional movie suggest karo")
+        match.assert_not_called()
+        self.discover.assert_called_once_with("emotional movies", 5)
+        self._assert_envelope(result)
+
+    def test_hindi_reply_uses_hindi_mood_label(self):
+        result = chatbot.chat("मुझे कॉमेडी फ़िल्में चाहिए")
+        self.assertIn("कॉमेडी", result["reply"])
+        self.assertNotIn("comedy", result["reply"].lower())
+        self.assertIn("Movie A", result["reply"])
 
     def test_seed_based_request_still_takes_priority(self):
         selected = {"Title": "Interstellar"}

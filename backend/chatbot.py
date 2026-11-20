@@ -59,7 +59,7 @@ _HINGLISH_MARKERS = frozenset({
 _SEED_FREE_PATTERNS = (
     (re.compile(r"(?<!\w)(?:mind[-\s]?blowing|mindblowing|zabardast|intense|dhamakedaar|dhamakedar|जबरदस्त|दमदार)(?!\w)", re.I),
      "mind-blowing", "mind-blowing intense movies"),
-    (re.compile(r"(?<!\w)(?:light[-\s]?hearted|halka[-\s]?phulka|halka|phulka|relaxing|aaram|thak|हल्का|हल्की|आराम)(?!\w)", re.I),
+    (re.compile(r"(?<!\w)(?:light[-\s]?hearted|feel[-\s]?good|halka[-\s]?phulka|halka|phulka|light|relaxing|chill|aaram|thak|हल्का|हल्की|आराम)(?!\w)", re.I),
      "light-hearted", "light-hearted relaxing movies"),
     (re.compile(r"(?<!\w)(?:motivational|inspiring|inspirational|prerak|motivate|प्रेरक|प्रेरणा)(?!\w)", re.I),
      "motivational", "motivational inspiring movies"),
@@ -78,6 +78,24 @@ _SEED_FREE_PATTERNS = (
 )
 
 _GENERIC_CANDIDATE_PREFIXES = ("something", "kuch", "koi", "some ", "any ")
+
+_GENERIC_FILLERS = frozenset({
+    "aaj", "karo", "batao", "bataiye", "chahiye", "chahie", "dekhna", "dekho",
+    "mujhe", "kuch", "koi", "thak", "gaya", "movie", "movies", "film", "films",
+    "recommendations", "something", "some", "any",
+})
+
+_HINDI_LABELS = {
+    "mind-blowing": "दमदार",
+    "light-hearted": "हल्की-फुल्की",
+    "motivational": "प्रेरक",
+    "comedy": "कॉमेडी",
+    "thriller": "थ्रिलर",
+    "horror": "हॉरर",
+    "action": "एक्शन",
+    "emotional": "भावुक",
+    "entertaining": "मनोरंजक",
+}
 
 # Only treat a number as a *count* when it is tied to movie/film-like
 # wording. This avoids misreading numbers that are part of a movie title,
@@ -151,7 +169,7 @@ def _is_generic_candidate(candidate) -> bool:
         return True
     if low.startswith(_GENERIC_CANDIDATE_PREFIXES):
         return True
-    if low in {"movie", "movies", "film", "films", "recommendations", "something", "kuch", "koi"}:
+    if low in _GENERIC_FILLERS:
         return True
     return any(pattern.search(low) for pattern, _, _ in _SEED_FREE_PATTERNS)
 
@@ -278,7 +296,8 @@ def _local_recommendation_reply(label, recommendations, language, seed=None):
     if language == "hindi":
         if seed_title:
             return f"{seed_title} जैसी फ़िल्में: {names}।"
-        return f"आपके लिए ये {label} फ़िल्में मिलीं: {names}।"
+        hindi_label = _HINDI_LABELS.get(str(label).lower(), label)
+        return f"आपके लिए ये {hindi_label} फ़िल्में मिलीं: {names}।"
     if language == "hinglish":
         if seed_title:
             return f"{seed_title} jaisi movies: {names}."
