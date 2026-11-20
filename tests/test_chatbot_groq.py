@@ -162,6 +162,14 @@ class ChatCompletionTests(_EnvIsolated):
         self.assertEqual(kwargs["model"], llm.DEFAULT_GROQ_MODEL)
         self.assertEqual(kwargs["messages"], [{"role": "user", "content": "hi"}])
 
+    def test_empty_response_raises_unavailable(self):
+        client, create = self._fake_client(content="   ")
+        os.environ["GROQ_API_KEY"] = "gsk_mock"
+        with mock.patch.object(llm, "_create_client", return_value=client):
+            with self.assertRaises(llm.LLMUnavailable) as ctx:
+                llm.chat_completion([{"role": "user", "content": "hi"}])
+        self.assertIn("empty", str(ctx.exception).lower())
+
     def test_explicit_model_override_is_forwarded(self):
         client, create = self._fake_client()
         os.environ["GROQ_API_KEY"] = "gsk_mock"

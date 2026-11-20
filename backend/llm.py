@@ -253,4 +253,11 @@ def chat_completion(messages, *, temperature=0.6, max_tokens=200, model=None):
         )
     except error_types as exc:
         raise LLMUnavailable(_describe_error(exc)) from exc
-    return response.choices[0].message.content.strip()
+    choices = getattr(response, "choices", None) or []
+    if not choices:
+        raise LLMUnavailable("Groq returned an empty reply.")
+    message = getattr(choices[0], "message", None)
+    content = getattr(message, "content", None)
+    if not content or not str(content).strip():
+        raise LLMUnavailable("Groq returned an empty reply.")
+    return str(content).strip()

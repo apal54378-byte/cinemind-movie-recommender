@@ -181,6 +181,15 @@ class MoodDetectorChatTests(unittest.TestCase):
         completion.assert_not_called()
         self.assertEqual(result["recommendations"], _movies("Romance A"))
 
+    def test_mood_off_routes_to_discovery(self):
+        with mock.patch.object(chatbot, "_best_title_match", return_value=None), \
+             mock.patch.object(chatbot.engine, "discover_movies", return_value=_movies("Feel Good A")) as discover, \
+             mock.patch.object(chatbot.llm, "chat_completion") as completion:
+            result = chatbot.chat("mood off hai koi movie bata")
+        discover.assert_called_once_with("motivational inspiring movies", 5)
+        completion.assert_not_called()
+        self.assertEqual(result["recommendations"], _movies("Feel Good A"))
+
     def test_seed_free_requests_pass_exclusions(self):
         with mock.patch.object(chatbot, "_best_title_match", return_value=None), \
              mock.patch.object(chatbot.engine, "discover_movies", return_value=_movies("A", "B")) as discover:
@@ -207,6 +216,14 @@ class IntentPrecedenceTests(unittest.TestCase):
             result = chatbot.chat("meri pasand ke according movies suggest karo")
         profile.assert_not_called()
         completion.assert_not_called()
+        self.assertEqual(result["recommendations"], [])
+
+    def test_empty_llm_reply_uses_local_fallback(self):
+        with mock.patch.object(chatbot, "_best_title_match", return_value=None), \
+             mock.patch.object(chatbot.llm, "is_configured", return_value=True), \
+             mock.patch.object(chatbot.llm, "chat_completion", return_value=""):
+            result = chatbot.chat("hello")
+        self.assertTrue(result["reply"])
         self.assertEqual(result["recommendations"], [])
 
 

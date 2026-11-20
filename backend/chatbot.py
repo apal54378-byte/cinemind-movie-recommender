@@ -493,7 +493,7 @@ def _ai_summarize(user_message: str, selected, recommendations, language=None) -
     )
 
     try:
-        return llm.chat_completion(
+        reply = llm.chat_completion(
             [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -501,10 +501,13 @@ def _ai_summarize(user_message: str, selected, recommendations, language=None) -
             temperature=0.6,
             max_tokens=200,
         )
+        if reply and str(reply).strip():
+            return str(reply).strip()
     except llm.LLMError as e:
         # Clear diagnostic (never contains the key); keep the local fallback.
         print(f"[CineMind] Groq call failed: {e}")
         return _local_reply()
+    return _local_reply()
 
 
 # ------------------------------------------------------------------
@@ -1138,7 +1141,7 @@ def _ai_general_reply(user_message: str, language=None) -> str:
     )
     system_prompt = system_prompt + "\n\n" + _language_instruction(language)
     try:
-        return llm.chat_completion(
+        reply = llm.chat_completion(
             [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_message},
@@ -1146,9 +1149,12 @@ def _ai_general_reply(user_message: str, language=None) -> str:
             temperature=0.6,
             max_tokens=150,
         )
+        if reply and str(reply).strip():
+            return str(reply).strip()
     except llm.LLMError as e:
         print(f"[CineMind] Groq call failed: {e}")
         return fallback
+    return fallback
 
 
 # ------------------------------------------------------------------

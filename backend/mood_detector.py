@@ -3,7 +3,7 @@ import re
 MOOD_PATTERNS = (
     ("mind_bending", re.compile(r"(?<!\w)(?:mind[-\s]?blowing|mind[-\s]?bending|mindblowing|mindbending|zabardast|dhamakedaar|dhamakedar|intense|mind\s+hil|जबरदस्त|दमदार)(?!\w)", re.I), "mind-blowing intense movies"),
     ("relaxed", re.compile(r"(?<!\w)(?:relax|relaxing|chill|light[-\s]?hearted|feel[-\s]?good|halka[-\s]?phulka|halka|phulka|halki|aaram|thak|हल्का|हल्की|आराम)(?!\w)", re.I), "light-hearted relaxing movies"),
-    ("motivational", re.compile(r"(?<!\w)(?:motivational|inspiring|inspirational|prerak|motivate|प्रेरक|प्रेरणा)(?!\w)", re.I), "motivational inspiring movies"),
+    ("motivational", re.compile(r"(?<!\w)(?:motivational|inspiring|inspirational|prerak|motivate|mood[-\s]?off|mood\s+low|low\s+mood|feeling\s+low|udaas|उदास|मूड\s+ऑफ|प्रेरक|प्रेरणा)(?!\w)", re.I), "motivational inspiring movies"),
     ("fun", re.compile(r"(?<!\w)(?:fun|funny|comedy|comedies|hilarious|humorous|maza|mazaa|hasi|hasya|कॉमेडी|हास्य|मज़ा|मजा)(?!\w)", re.I), "funny comedy movies"),
     ("suspenseful", re.compile(r"(?<!\w)(?:thriller|suspense|suspenseful|mystery|rahasya|थ्रिलर|सस्पेंस|रहस्य)(?!\w)", re.I), "thriller suspense movies"),
     ("scary", re.compile(r"(?<!\w)(?:horror|scary|haunted|bhoot|darr|dar|हॉरर|डर|भूत)(?!\w)", re.I), "horror scary movies"),
