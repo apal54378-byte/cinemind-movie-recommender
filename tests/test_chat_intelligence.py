@@ -6,6 +6,7 @@ import pandas as pd
 from backend import chatbot
 from backend import mood_detector
 from backend import recommendation_engine as engine
+from backend import watchlist as watchlist_mod
 
 
 def _movies(*titles):
@@ -52,6 +53,16 @@ class TasteProfileChatTests(unittest.TestCase):
             result = chatbot.chat("summarize my preferences")
         self.assertIn("enough taste information", result["reply"])
         self.assertIsNone(result["source_movie"])
+
+    def test_hindi_hinglish_taste_questions_are_recognized(self):
+        messages = (
+            "Mujhe kis type ki movies pasand hain?",
+            "Maine kin movies ko like kiya?",
+            "Mujhe kis genre ki movies pasand hain?",
+        )
+        for message in messages:
+            with self.subTest(message=message):
+                self.assertTrue(chatbot._taste_intent(message))
 
 
 class WatchlistChatTests(unittest.TestCase):
@@ -137,6 +148,18 @@ class ExplainableChatTests(unittest.TestCase):
         self.assertTrue(result["recommendations"][0]["Reasons"]["reasons"])
         self.assertEqual(result["source_movie"]["Title"], "Interstellar")
 
+    def test_explanation_uses_preference_genres(self):
+        preference = {"raw": {}, "genres": {"sci-fi"}, "themes": set()}
+        with mock.patch.object(chatbot, "_context_mood", return_value=None), \
+             mock.patch.object(chatbot, "_best_title_match", return_value="Interstellar"), \
+             mock.patch.object(chatbot.engine, "find_movie", return_value=0), \
+             mock.patch.object(chatbot.engine, "movie_metadata", self.frame), \
+             mock.patch.object(chatbot, "_load_preferences", return_value=preference), \
+             mock.patch.object(chatbot.llm, "chat_completion") as completion:
+            result = chatbot.chat("Why Interstellar?", personalized=True)
+        completion.assert_not_called()
+        self.assertIn("Matches genres you've liked before", result["reply"])
+
     def test_explanation_without_target_asks_for_movie(self):
         with mock.patch.object(chatbot, "_best_title_match", return_value=None):
             result = chatbot.chat("Why this movie?")
@@ -208,15 +231,25 @@ class IntentPrecedenceTests(unittest.TestCase):
         discover.assert_not_called()
         self.assertEqual([m["Title"] for m in result["recommendations"]], ["Scary Movie"])
 
-    def test_personalized_recommendation_is_not_taste_summary(self):
-        with mock.patch.object(chatbot.prefs, "build_taste_profile") as profile, \
-             mock.patch.object(chatbot, "_best_title_match", return_value=None), \
-             mock.patch.object(chatbot.llm, "is_configured", return_value=False), \
+    def test_preference_recommendation_uses_profile_not_taste_summary(self):
+        profile = {
+            "has_data": True,
+            "liked_titles": ["Interstellar"],
+            "disliked_titles": [],
+            "genres": [{"name": "Adventure", "count": 1}],
+            "themes": [{"name": "inspiring", "count": 1}],
+            "total_likes": 1,
+            "total_dislikes": 0,
+        }
+        with mock.patch.object(chatbot.prefs, "build_taste_profile", return_value=profile), \
+             mock.patch.object(chatbot.engine, "get_recommended_movie_details", return_value=_movies("Pref A")) as seed_recs, \
+             mock.patch.object(chatbot.engine, "discover_movies") as discover, \
              mock.patch.object(chatbot.llm, "chat_completion") as completion:
             result = chatbot.chat("meri pasand ke according movies suggest karo")
-        profile.assert_not_called()
+        seed_recs.assert_called_once_with("Interstellar", 5)
+        discover.assert_called_once_with("Adventure inspiring", 5)
         completion.assert_not_called()
-        self.assertEqual(result["recommendations"], [])
+        self.assertEqual([m["Title"] for m in result["recommendations"]], ["Pref A"])
 
     def test_empty_llm_reply_uses_local_fallback(self):
         with mock.patch.object(chatbot, "_best_title_match", return_value=None), \
@@ -225,6 +258,32 @@ class IntentPrecedenceTests(unittest.TestCase):
             result = chatbot.chat("hello")
         self.assertTrue(result["reply"])
         self.assertEqual(result["recommendations"], [])
+
+
+class WatchlistStorageTests(unittest.TestCase):
+    def test_invalid_and_duplicate_entries_are_ignored(self):
+        raw = {
+            "watchlist": [
+                {"movie_id": "1", "title": "Movie A"},
+                {"movie_id": "1", "title": "Duplicate A"},
+                {"title": "Missing id"},
+                "not-a-dict",
+            ]
+        }
+        with mock.patch.object(watchlist_mod, "load_json", return_value=raw), \
+             mock.patch.object(watchlist_mod.engine, "get_movie_details", return_value=None):
+            entries = watchlist_mod.get_watchlist()
+            count = watchlist_mod.watchlist_count()
+            present = watchlist_mod.is_in_watchlist("1")
+        self.assertEqual(count, 1)
+        self.assertEqual([entry["movie_id"] for entry in entries], ["1"])
+        self.assertTrue(present)
+
+    def test_empty_watchlist_is_safe(self):
+        with mock.patch.object(watchlist_mod, "load_json", return_value={"watchlist": []}):
+            self.assertEqual(watchlist_mod.get_watchlist(), [])
+            self.assertEqual(watchlist_mod.watchlist_count(), 0)
+            self.assertFalse(watchlist_mod.is_in_watchlist("1"))
 
 
 if __name__ == "__main__":

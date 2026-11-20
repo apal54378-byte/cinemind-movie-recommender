@@ -104,6 +104,7 @@ _HINDI_LABELS = {
     "scary": "डरावनी",
     "romantic": "रोमांटिक",
     "suspenseful": "सस्पेंस",
+    "preference-based": "पसंद के अनुसार",
 }
 
 _REFINEMENT_ANOTHER = re.compile(
@@ -115,8 +116,17 @@ _TASTE_PROFILE_RE = re.compile(
     r"\b(?:movie\s+taste|taste\s+profile|my\s+taste|mera\s+(?:movie\s+)?taste|"
     r"what\s+do\s+i\s+like|what\s+kind\s+of\s+(?:movies|films)\s+do\s+i\s+like|"
     r"which\s+genres?\s+do\s+i\s+like|preferences?\s+summary|summari[sz]e\s+(?:my\s+)?preferences?|"
-    r"liked\s+movies|disliked\s+movies|like\s+ki\s+movies|dislike\s+ki\s+movies)\b"
+    r"liked\s+movies|disliked\s+movies|like\s+ki\s+movies|dislike\s+ki\s+movies|"
+    r"mujhe\s+kis\s+type\s+ki\s+movies?\s+pasand|maine\s+kin\s+movies?\s+ko\s+like\s+kiya|"
+    r"kis\s+genre\s+ki\s+movies?\s+pasand)\b"
     r"|(?:\b(?:meri|my)\s+pasand\b.{0,40}\b(?:kya|kis|kaunse|about|bare|baare|summary|summarize|summarise)\b)",
+    re.I,
+)
+_PREFERENCE_RECOMMEND_RE = re.compile(
+    r"\b(?:meri|my)\s+pasand\b.{0,40}\b(?:according|hisab|basis|basis\s+se|ke\s+hisab)\b"
+    r"|\b(?:according\s+to|based\s+on)\s+(?:my|mere|meri)\s+(?:preferences?|taste|likes?)\b"
+    r"|\b(?:preferences?|taste|likes?)\s+(?:ke\s+according|based|se)\b"
+    r"|\b(?:mujhe|mere\s+liye)\s+(?:pasand|preference)\s+(?:ki|ke)\s+movies?\b",
     re.I,
 )
 
@@ -454,6 +464,11 @@ def _ai_summarize(user_message: str, selected, recommendations, language=None) -
             f"genres {_text(r.get('Genre'))}, "
             f"similarity {_text(r.get('Semantic_Similarity'))}"
         )
+        why = r.get("Reasons")
+        if isinstance(why, dict) and why.get("reasons"):
+            context_lines.append(
+                "  why: " + " ".join(str(text) for text in why["reasons"][:2])
+            )
     context = "\n".join(context_lines)
 
     system_prompt = """
@@ -779,6 +794,70 @@ def _taste_profile_chat(language: str) -> dict:
     }
 
 
+def _preference_recommend_intent(text: str) -> bool:
+    return bool(_PREFERENCE_RECOMMEND_RE.search(text or ""))
+
+
+def _preference_recommend_chat(requested_n: int, language: str, exclude_titles) -> dict:
+    try:
+        profile = prefs.build_taste_profile()
+    except Exception as exc:
+        print(f"[CineMind] Taste profile unavailable: {exc}")
+        profile = None
+    if not profile or not profile.get("has_data"):
+        replies = {
+            "english": "I don't have enough taste information yet. Like a few movies and I'll suggest movies from your profile.",
+            "hinglish": "Abhi mere paas aapke taste ki enough information nahi hai. Kuch movies like karo, phir main pasand ke according suggest karunga.",
+            "hindi": "अभी आपकी पसंद के बारे में पर्याप्त जानकारी नहीं है। कुछ फ़िल्में लाइक करें, फिर मैं पसंद के अनुसार सुझाव दूँगा।",
+        }
+        return {"reply": replies.get(language, replies["english"]), "source_movie": None, "recommendations": []}
+
+    limit = min(20, requested_n + len(exclude_titles or []))
+    seen = set()
+    collected = []
+
+    def add_candidates(candidates):
+        if not isinstance(candidates, list):
+            return
+        for item in candidates:
+            if not isinstance(item, dict):
+                continue
+            key = _normalise_title(item.get("Title"))
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            collected.append(dict(item))
+
+    for title in [str(t) for t in profile.get("liked_titles", [])[:3] if str(t).strip()]:
+        try:
+            add_candidates(engine.get_recommended_movie_details(title, limit))
+        except Exception as exc:
+            print(f"[CineMind] Preference recommendations failed: {exc}")
+        if len(collected) >= limit:
+            break
+
+    if len(collected) < limit:
+        terms = []
+        for item in profile.get("genres", [])[:3]:
+            name = str(item.get("name") or "").strip()
+            if name:
+                terms.append(name)
+        for item in profile.get("themes", [])[:2]:
+            name = str(item.get("name") or "").strip()
+            if name:
+                terms.append(name)
+        if terms:
+            try:
+                add_candidates(engine.discover_movies(" ".join(dict.fromkeys(terms)), limit))
+            except Exception as exc:
+                print(f"[CineMind] Preference discovery failed: {exc}")
+
+    recommendations = _filter_recommendations(collected, exclude_titles)
+    recommendations = _personalize_results(recommendations, _load_preferences(True))[:requested_n]
+    reply = _local_recommendation_reply("preference-based", recommendations, language)
+    return {"reply": reply, "source_movie": None, "recommendations": recommendations}
+
+
 def _watchlist_entry_title(entry) -> str:
     return str(entry.get("Title") or entry.get("title") or "Untitled")
 
@@ -1012,10 +1091,18 @@ def _explain_chat(message, history, exclude_titles, language, preference) -> dic
     reasons = row.get("Reasons") if isinstance(row.get("Reasons"), dict) else None
     if not reasons:
         context = _context_mood(history)
+        query_terms = [str(context.get("query") or "")] if context else []
         if preference:
-            reasons = engine.build_reasons(row, row, preference["raw"])
-        else:
-            reasons = engine.build_discovery_reasons(context["query"] if context else target, row)
+            query_terms.extend(sorted(preference.get("genres", []))[:3])
+            query_terms.extend(sorted(preference.get("themes", []))[:2])
+        query = " ".join(term for term in dict.fromkeys(query_terms) if term)
+        reasons = engine.build_discovery_reasons(query or target, row)
+        if preference:
+            matched = sorted(_genre_set(row) & preference["genres"])
+            if matched:
+                reasons["reasons"].insert(
+                    0, f"Matches genres you've liked before: {', '.join(matched[:3])}."
+                )
     row["Reasons"] = reasons
     reason_lines = [str(text) for text in reasons.get("reasons", [])[:4]]
     title = str(row.get("Title") or target)
@@ -1061,6 +1148,9 @@ def chat(user_message: str, history=None, exclude_titles=None, personalized=Fals
 
     if _taste_intent(user_message):
         return _taste_profile_chat(language)
+
+    if _preference_recommend_intent(user_message):
+        return _preference_recommend_chat(requested_n, language, exclude_titles)
 
     intent = _refinement_intent(user_message)
     if intent:

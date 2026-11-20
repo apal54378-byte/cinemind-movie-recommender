@@ -19,8 +19,20 @@ WATCHLIST_DEFAULT = {"watchlist": []}
 
 def _load() -> list:
     data = load_json(WATCHLIST_FILE, WATCHLIST_DEFAULT)
-    entries = data.get("watchlist", [])
-    return entries if isinstance(entries, list) else []
+    entries = data.get("watchlist", []) if isinstance(data, dict) else []
+    if not isinstance(entries, list):
+        return []
+    results = []
+    seen = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        key = str(entry.get("movie_id") or "").strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        results.append(entry)
+    return results
 
 
 def _save(entries: list) -> None:
@@ -52,7 +64,7 @@ def add_to_watchlist(movie_id) -> dict:
         if not isinstance(entries, list):
             entries = []
         for existing in entries:
-            if str(existing.get("movie_id")) == movie_id_key:
+            if isinstance(existing, dict) and str(existing.get("movie_id")) == movie_id_key:
                 return {"watchlist": entries}, {**existing, "added": False}
         entry = {"movie_id": movie_id_key, "title": title, "added_at": now_iso()}
         entries.append(entry)
@@ -68,7 +80,10 @@ def remove_from_watchlist(movie_id) -> bool:
         entries = data.get("watchlist", []) if isinstance(data, dict) else []
         if not isinstance(entries, list):
             entries = []
-        remaining = [e for e in entries if str(e.get("movie_id")) != movie_id]
+        remaining = [
+            e for e in entries
+            if not isinstance(e, dict) or str(e.get("movie_id")) != movie_id
+        ]
         return {"watchlist": remaining}, len(remaining) != len(entries)
 
     return update_json(WATCHLIST_FILE, WATCHLIST_DEFAULT, remove)
