@@ -1,0 +1,111 @@
+# Phase 1 Chat Upgrade Rollback
+
+## Scope
+
+This rollback guide covers the seed-free chat upgrade on `feat/chat-upgrade`.
+
+Known-good markers:
+
+- Stable branch: `main`
+- Baseline tag: `baseline-v1`
+- Baseline commit: `201a007`
+- Feature branch: `feat/chat-upgrade`
+- Phase 1 checkpoint tag: `phase1-v1`
+- External backup: `C:\Users\arjun\AppData\Local\Temp\opencode\CineMind-Phase1-Backups\20261120-201655`
+
+Do not overwrite commits, delete tags, delete branches, or use `git reset --hard` or `git clean`.
+
+## Before rolling back
+
+Stop the running server first:
+
+```powershell
+Get-Process python, uvicorn -ErrorAction SilentlyContinue | Stop-Process
+```
+
+Check the current state:
+
+```powershell
+git status --short
+git log --oneline --decorate -5
+git tag --list
+```
+
+## Rollback uncommitted Phase 1 edits
+
+If the Phase 1 changes are still uncommitted:
+
+```powershell
+git restore --source=baseline-v1 -- backend/chatbot.py
+Remove-Item -LiteralPath tests\test_chat_seed_free.py -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath ROLLBACK.md -ErrorAction SilentlyContinue
+```
+
+Then verify:
+
+```powershell
+git status --short
+& ".venv\Scripts\python.exe" -m unittest discover -s tests -v
+```
+
+## Rollback after Phase 1 is committed
+
+`main` was not changed by Phase 1. The fastest rollback is to switch back to it:
+
+```powershell
+git checkout main
+git status --short
+& ".venv\Scripts\python.exe" -m unittest discover -s tests -v
+```
+
+Keep `feat/chat-upgrade` and `phase1-v1` intact unless you intentionally want to discard the experiment.
+
+To inspect what is being avoided:
+
+```powershell
+git log --oneline --decorate main..feat/chat-upgrade
+git diff main..feat/chat-upgrade
+```
+
+## Restore ignored data or model artifacts
+
+Only do this if local ignored files were corrupted. The backup was hash-verified when created.
+
+Stop the server, then copy the backup files back:
+
+```powershell
+$backup = "C:\Users\arjun\AppData\Local\Temp\opencode\CineMind-Phase1-Backups\20261120-201655"
+Copy-Item -LiteralPath "$backup\.env" -Destination ".env" -Force
+Copy-Item -LiteralPath "$backup\data\watchlist.json" -Destination "data\watchlist.json" -Force
+Copy-Item -LiteralPath "$backup\data\user_preferences.json" -Destination "data\user_preferences.json" -Force
+Copy-Item -LiteralPath "$backup\data\recommendation_history.json" -Destination "data\recommendation_history.json" -Force
+Copy-Item -LiteralPath "$backup\models\movie_embeddings.npy" -Destination "models\movie_embeddings.npy" -Force
+Copy-Item -LiteralPath "$backup\models\faiss_index.bin" -Destination "models\faiss_index.bin" -Force
+Copy-Item -LiteralPath "$backup\models\movie_metadata.csv" -Destination "models\movie_metadata.csv" -Force
+```
+
+Verify a file hash, for example:
+
+```powershell
+Get-FileHash -LiteralPath "models\faiss_index.bin" -Algorithm SHA256
+Get-FileHash -LiteralPath "$backup\models\faiss_index.bin" -Algorithm SHA256
+```
+
+## Restart and verify
+
+Start the server:
+
+```powershell
+& ".venv\Scripts\python.exe" -m backend.app
+```
+
+A healthy startup logs metadata, embedding, and FAISS alignment for 9828 movies.
+
+Verify the API:
+
+```powershell
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/api" | ConvertTo-Json -Depth 3
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/chat" -ContentType "application/json" -Body '{"message":"Suggest something funny."}' | ConvertTo-Json -Depth 5
+```
+
+The chat response must contain exactly these keys: `reply`, `source_movie`, `recommendations`.
