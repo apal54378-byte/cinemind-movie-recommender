@@ -1163,9 +1163,12 @@ const App = {
     movies.forEach(m => {
       const poster = Utils.poster(m.Poster_Url) || Utils.placeholder(m.Title);
       const ph = Utils.placeholder(m.Title).replace(/'/g, "\\'");
-      const card = document.createElement('div');
+      if (m.Reasons) this._reasonsCache[m.movie_id] = m.Reasons;
+      const card = document.createElement('button');
+      card.type = 'button';
       card.className = 'chat-movie';
       card.dataset.movieId = m.movie_id;
+      card.setAttribute('aria-label', `Open details for ${m.Title || 'this movie'}`);
       card.innerHTML =
         `<img src="${poster}" alt="${Utils.esc(m.Title)}" onerror="this.src='${ph}'" />` +
         `<div class="cm-title">${Utils.esc(m.Title)}</div>`;

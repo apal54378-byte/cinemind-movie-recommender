@@ -20,6 +20,9 @@ Known-good markers:
 - Phase 4 branch: `feat/chat-personalization-toggle`
 - Phase 4 base tag: `phase4-base`
 - Phase 4 checkpoint tag: `phase4-v1`
+- Phase 5 branch: `feat/chat-result-details-a11y`
+- Phase 5 base tag: `phase5-base`
+- Phase 5 checkpoint tag: `phase5-v1`
 - External backup: `C:\Users\arjun\AppData\Local\Temp\opencode\CineMind-Phase1-Backups\20261120-201655`
 
 Do not overwrite commits, delete tags, delete branches, or use `git reset --hard` or `git clean`.
@@ -111,6 +114,18 @@ git status --short
 ```
 
 The `phase4-base` tag marks the exact Phase 4 starting point. The chat panel's "For you" switch persists in `localStorage` under `cinemind.chatPersonalized` and controls the existing `personalized` flag sent to `/chat`.
+
+## Rollback Phase 5
+
+Phase 5 lives only on `feat/chat-result-details-a11y`. To return to the Phase 4 state:
+
+```powershell
+git checkout feat/chat-personalization-toggle
+git status --short
+& ".venv\Scripts\python.exe" -m unittest discover -s tests -v
+```
+
+The `phase5-base` tag marks the exact Phase 5 starting point. Chat result cards are now native buttons with visible keyboard focus, and any `Reasons` returned by the local engine are cached so the detail modal shows the same "Why recommended" context as other surfaces.
 
 ## Restore ignored data or model artifacts
 
