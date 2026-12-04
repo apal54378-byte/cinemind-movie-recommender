@@ -706,13 +706,6 @@ def _normalised_population(idx: int) -> float:
     return float((_popularity.iloc[idx] - min_p) / (max_p - min_p))
 
 
-def _rating_norm(idx: int) -> float:
-    if len(_rating) == 0:
-        return 0.0
-    import numpy as np
-    return float(np.nanmax(_rating) - np.nanmin(_rating)) or 1.0
-
-
 def discover_movies(query: str, limit: int = 12) -> list:
     """
     Grounded movie discovery that never invents titles.

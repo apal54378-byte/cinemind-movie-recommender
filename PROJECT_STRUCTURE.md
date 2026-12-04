@@ -415,8 +415,6 @@ flowchart TD
   is covered by a mocked unit test (`test_discovery_uses_semantic_path_when_model_available`).
 - **Grounded only:** both strategies draw exclusively from `movie_metadata`; titles are never
   synthesized.
-- ⚠️ **Minor code note:** `_rating_norm()` (`recommendation_engine.py:665`) is defined but never
-  called anywhere; the discovery rating boost uses `_rating.iloc[idx] / 10.0` directly.
 
 ---
 
