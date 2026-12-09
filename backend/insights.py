@@ -2,7 +2,9 @@
 ============================================================
 CineMind — Insights (recommendation history + stats)
 ============================================================
-A small activity log lives in data/recommendation_history.json:
+Guest activity lives in shared guest state after import (or in
+the legacy JSON fallback); signed-in activity is account-scoped
+in PostgreSQL. Both expose the same history document shape:
 
     {
       "entries": [
@@ -66,6 +68,50 @@ def log_recommendation(selected_movie: str, recommendations: list, kind: str = "
     log_event(kind, selected_movie=str(selected_movie)[:200], recommendations=titles)
 
 
+def log_view(movie_id, title: str) -> None:
+    """Record that a movie detail view happened (best-effort)."""
+    log_event(
+        "view",
+        movie_id=str(movie_id)[:32],
+        title=str(title)[:512],
+    )
+
+
+def build_recently_viewed(entries, limit: int = 12) -> list:
+    """Return distinct, newest-first movie details from ``view`` events.
+
+    Newest entries win; a movie is included at most once. Missing or
+    unknown ids are skipped rather than invented.
+    """
+    results = []
+    seen = set()
+    for entry in reversed([e for e in (entries or []) if isinstance(e, dict)]):
+        if entry.get("type") != "view":
+            continue
+        movie_id = entry.get("movie_id")
+        title = entry.get("title") or entry.get("selected_movie") or ""
+        key = str(movie_id) if movie_id not in (None, "") else str(title).strip().lower()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        details = engine.get_movie_details(movie_id) if movie_id not in (None, "") else None
+        if details is None and title:
+            index = engine.find_movie(str(title))
+            if index is not None:
+                details = engine.movie_metadata.iloc[index].to_dict()
+        if details is None:
+            continue
+        results.append(details)
+        if len(results) >= max(1, int(limit)):
+            break
+    return results
+
+
+def get_recently_viewed(limit: int = 12) -> list:
+    """Guest recently-viewed list (shared guest state / JSON fallback)."""
+    return build_recently_viewed(_load(), limit)
+
+
 def _resolve_genre(title_or_query: str):
     """Best-effort: map a searched/recommended title to a real genre list."""
     if not title_or_query:
@@ -89,6 +135,14 @@ def get_insights() -> dict:
 
     watchlist = watchlist_mod.get_watchlist()
     prefs = prefs_mod.get_preferences()
+    return build_insights(entries, watchlist, prefs)
+
+
+def build_insights(entries, watchlist, prefs) -> dict:
+    """Pure aggregation reused by the JSON and PostgreSQL-backed callers."""
+    entries = [e for e in (entries or []) if isinstance(e, dict)]
+    watchlist = watchlist if isinstance(watchlist, list) else []
+    prefs = prefs if isinstance(prefs, dict) else {}
 
     searches = [e for e in entries if e.get("type") == "search"]
     discoveries = [e for e in entries if e.get("type") == "discovery"]

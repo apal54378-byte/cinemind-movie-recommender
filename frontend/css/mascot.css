@@ -1,0 +1,601 @@
+/* ============================================================
+   CineMind AI Robot Mascot — Articulated Layered Rig & Launcher
+   GPU-friendly transform/opacity animations across 9 states,
+   exact joint pivots, natural eye blinking, and fallback support.
+   ============================================================ */
+
+/* Keep launcher hidden while the auth gateway is active */
+body.auth-gated #chatLauncher {
+  display: none !important;
+}
+
+/* ---------- Floating Mascot Launcher ---------- */
+.mascot-launcher {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  width: 84px;
+  height: 96px;
+  padding: 6px 5px 5px;
+  border-radius: 22px;
+  /* Frameless: only the robot is visible, no box/border/glow around it. */
+  background: transparent;
+  border: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 110;
+  cursor: pointer;
+  overflow: visible;
+  -webkit-tap-highlight-color: transparent;
+  box-shadow: none;
+  transition:
+    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.24s ease;
+  will-change: transform, opacity;
+}
+
+.mascot-launcher:focus-visible {
+  outline: 2px solid #c084fc;
+  outline-offset: 4px;
+}
+
+.mascot-launcher:active {
+  transform: scale(0.95);
+}
+
+/* Frame removed: no ambient aura or ring is drawn around the mascot. */
+.mascot-aura,
+.mascot-ring {
+  display: none;
+}
+
+/* ---------- Proportional Mascot Stage & Layered Rig ---------- */
+.mascot-stage {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.mascot-figure {
+  position: relative;
+  height: 100%;
+  max-width: 100%;
+  aspect-ratio: 512 / 788;
+  transform-origin: 50% 88%;
+  will-change: transform;
+  filter: drop-shadow(0 6px 12px rgba(7, 5, 18, 0.75));
+}
+
+.mascot-img,
+.mascot-part {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.mascot-fallback-img {
+  position: relative;
+  z-index: 1;
+  opacity: 1;
+  transition: opacity 0.15s ease;
+}
+
+.mascot-rig {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+
+.mascot-rig-ready .mascot-rig {
+  opacity: 1;
+}
+
+.mascot-rig-ready .mascot-fallback-img {
+  opacity: 0;
+}
+
+.mascot-part,
+.mascot-head-group {
+  position: absolute;
+  inset: 0;
+  will-change: transform, opacity;
+}
+
+/* Layer stacking + exact joint pivot origins (% of 512x788 canvas) */
+.mascot-leg-l {
+  z-index: 1;
+  transform-origin: 31.6% 70.8%;
+}
+
+.mascot-leg-r {
+  z-index: 1;
+  transform-origin: 55.1% 70.4%;
+}
+
+.mascot-torso {
+  z-index: 2;
+  transform-origin: 44.5% 65.0%;
+}
+
+.mascot-arm-l {
+  z-index: 3;
+  transform-origin: 20.7% 47.7%;
+}
+
+.mascot-arm-r {
+  z-index: 3;
+  transform-origin: 70.7% 52.3%;
+}
+
+.mascot-head-group {
+  z-index: 4;
+  transform-origin: 44.5% 42.1%;
+}
+
+.mascot-head {
+  z-index: 1;
+}
+
+.mascot-eyes-open,
+.mascot-eyes-closed {
+  z-index: 2;
+  transition: opacity 0.07s ease;
+}
+
+.mascot-eyes-open {
+  opacity: 1;
+}
+
+.mascot-eyes-closed {
+  opacity: 0;
+}
+
+.is-blinking .mascot-eyes-open {
+  opacity: 0;
+}
+
+.is-blinking .mascot-eyes-closed {
+  opacity: 1;
+}
+
+.mascot-eye-glow {
+  position: absolute;
+  z-index: 3;
+  left: 24.5%;
+  top: 20%;
+  width: 44%;
+  height: 11.5%;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at 50% 50%, rgba(192, 132, 252, 0.65), rgba(147, 51, 234, 0) 74%);
+  mix-blend-mode: screen;
+  opacity: 0;
+  transform: scale(0.95);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+  pointer-events: none;
+}
+
+/* ---------- Launcher Status Badge & Thinking Pill ---------- */
+.mascot-launcher .launcher-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 13px;
+  height: 13px;
+  background: #ffffff;
+  border: 2px solid #b70710;
+  border-radius: 50%;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  z-index: 5;
+}
+
+.mascot-launcher .launcher-badge::after {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: #E50914;
+}
+
+.mascot-status-pill {
+  position: absolute;
+  top: -12px;
+  left: 50%;
+  transform: translateX(-50%) translateY(4px) scale(0.9);
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #141226;
+  border: 1px solid rgba(168, 85, 247, 0.65);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 6;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.mascot-thinking-dots {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.mascot-thinking-dots span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #d8b4fe;
+}
+
+/* ============================================================
+   State Machine Articulated Animations (9 predictable states)
+   idle | welcome | hover | opening | open | thinking | happy | error | closing
+   ============================================================ */
+
+/* A. IDLE: gentle float + subtle torso breathing + micro head/arm life */
+.mascot-launcher[data-mascot-state="idle"] .mascot-figure {
+  animation: mascotIdleFloat 3.8s ease-in-out infinite;
+}
+
+.mascot-launcher[data-mascot-state="idle"] .mascot-head-group {
+  animation: mascotIdleHead 5.4s ease-in-out infinite;
+}
+
+.mascot-launcher[data-mascot-state="idle"] .mascot-arm-r {
+  animation: mascotIdleArmR 4.6s ease-in-out infinite;
+}
+
+.mascot-launcher[data-mascot-state="idle"] .mascot-arm-l {
+  animation: mascotIdleArmL 4.6s ease-in-out infinite;
+}
+
+.mascot-launcher[data-mascot-state="idle"] .mascot-aura {
+  animation: mascotAuraIdle 3.8s ease-in-out infinite;
+}
+
+/* B. WELCOME: friendly greeting entrance + genuine right-hand wave (plays once) */
+.mascot-launcher[data-mascot-state="welcome"] .mascot-figure {
+  animation: mascotWelcomeBody 1.6s cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.mascot-launcher[data-mascot-state="welcome"] .mascot-arm-r {
+  animation: mascotArmWave 0.65s ease-in-out 2;
+}
+
+.mascot-launcher[data-mascot-state="welcome"] .mascot-head-group {
+  animation: mascotWelcomeHead 1.5s ease-in-out 1;
+}
+
+.mascot-launcher[data-mascot-state="welcome"] .mascot-arm-l {
+  animation: mascotArmLeftLift 1.5s ease-in-out 1;
+}
+
+.mascot-launcher[data-mascot-state="welcome"] .mascot-eye-glow {
+  opacity: 0.72;
+  transform: scale(1.04);
+}
+
+/* C. HOVER: playful lift + head tilt + gentle welcoming hand wave */
+.mascot-launcher[data-mascot-state="hover"],
+.mascot-launcher[data-mascot-state="idle"]:hover {
+  transform: translateY(-4px) scale(1.06);
+}
+
+.mascot-launcher[data-mascot-state="hover"] .mascot-head-group,
+.mascot-launcher[data-mascot-state="idle"]:hover .mascot-head-group {
+  animation: mascotHoverHead 1.6s ease-in-out infinite;
+}
+
+.mascot-launcher[data-mascot-state="hover"] .mascot-arm-r,
+.mascot-launcher[data-mascot-state="idle"]:hover .mascot-arm-r {
+  animation: mascotArmWave 0.7s ease-in-out infinite;
+}
+
+.mascot-launcher[data-mascot-state="hover"] .mascot-arm-l,
+.mascot-launcher[data-mascot-state="idle"]:hover .mascot-arm-l {
+  transform: rotate(4deg);
+}
+
+.mascot-launcher[data-mascot-state="hover"] .mascot-aura,
+.mascot-launcher[data-mascot-state="idle"]:hover .mascot-aura {
+  opacity: 1;
+  transform: scale(1.08);
+}
+
+/* D. OPENING, OPEN & CLOSING: smooth chat drawer handoff */
+.mascot-launcher[data-mascot-state="opening"] {
+  transform: translateY(-6px) scale(0.92);
+  opacity: 0.35;
+}
+
+.mascot-launcher[data-mascot-state="open"] {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(12px) scale(0.84);
+}
+
+.mascot-launcher[data-mascot-state="closing"] {
+  opacity: 1;
+  transform: scale(1.03);
+}
+
+.chat-avatar-wrap[data-mascot-state="open"] .mascot-figure {
+  animation: mascotHeaderBreathe 4.2s ease-in-out infinite;
+}
+
+.chat-avatar-wrap[data-mascot-state="open"] .mascot-head-group {
+  animation: mascotIdleHead 5.6s ease-in-out infinite;
+}
+
+/* E. THINKING: thoughtful head tilt + inward hand poise + intensified purple glow */
+.mascot-launcher[data-mascot-state="thinking"] .mascot-head-group,
+.chat-avatar-wrap[data-mascot-state="thinking"] .mascot-head-group {
+  animation: mascotThinkHead 1.8s ease-in-out infinite;
+}
+
+.mascot-launcher[data-mascot-state="thinking"] .mascot-arm-r,
+.chat-avatar-wrap[data-mascot-state="thinking"] .mascot-arm-r {
+  animation: mascotThinkArmR 1.8s ease-in-out infinite;
+}
+
+.mascot-launcher[data-mascot-state="thinking"] .mascot-arm-l,
+.chat-avatar-wrap[data-mascot-state="thinking"] .mascot-arm-l {
+  transform: rotate(3deg);
+}
+
+.mascot-launcher[data-mascot-state="thinking"] .mascot-ring {
+  opacity: 1;
+  animation: mascotPulseRing 1.5s ease-out infinite;
+}
+
+.mascot-launcher[data-mascot-state="thinking"] .mascot-status-pill {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0) scale(1);
+}
+
+.mascot-launcher[data-mascot-state="thinking"] .mascot-thinking-dots span {
+  animation: mascotDotBounce 1.1s ease-in-out infinite;
+}
+
+.mascot-launcher[data-mascot-state="thinking"] .mascot-thinking-dots span:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.mascot-launcher[data-mascot-state="thinking"] .mascot-thinking-dots span:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+.mascot-launcher[data-mascot-state="thinking"] .mascot-eye-glow,
+.chat-avatar-wrap[data-mascot-state="thinking"] .mascot-eye-glow {
+  opacity: 0.65;
+  animation: mascotEyePulse 1.3s ease-in-out infinite;
+}
+
+/* F. HAPPY: excited bounce + celebratory wave + happy eyes/glow */
+.mascot-launcher[data-mascot-state="happy"] .mascot-figure,
+.chat-avatar-wrap[data-mascot-state="happy"] .mascot-figure {
+  animation: mascotHappyBody 0.76s cubic-bezier(0.22, 1, 0.36, 1) 2;
+}
+
+.mascot-launcher[data-mascot-state="happy"] .mascot-arm-r,
+.chat-avatar-wrap[data-mascot-state="happy"] .mascot-arm-r {
+  animation: mascotArmWave 0.52s ease-in-out 3;
+}
+
+.mascot-launcher[data-mascot-state="happy"] .mascot-arm-l,
+.chat-avatar-wrap[data-mascot-state="happy"] .mascot-arm-l {
+  animation: mascotArmLeftLift 0.76s ease-in-out 2;
+}
+
+.mascot-launcher[data-mascot-state="happy"] .mascot-head-group,
+.chat-avatar-wrap[data-mascot-state="happy"] .mascot-head-group {
+  animation: mascotHappyHead 0.76s ease-in-out 2;
+}
+
+.mascot-launcher[data-mascot-state="happy"] .mascot-eye-glow,
+.chat-avatar-wrap[data-mascot-state="happy"] .mascot-eye-glow {
+  opacity: 0.95;
+  transform: scale(1.08);
+}
+
+/* G. ERROR: gentle concerned head shake/tilt + calm droop */
+.mascot-launcher[data-mascot-state="error"] .mascot-head-group,
+.chat-avatar-wrap[data-mascot-state="error"] .mascot-head-group {
+  animation: mascotConcernedHead 0.85s ease-in-out 2;
+}
+
+.mascot-launcher[data-mascot-state="error"] .mascot-arm-r,
+.chat-avatar-wrap[data-mascot-state="error"] .mascot-arm-r {
+  transform: rotate(3deg);
+}
+
+.mascot-launcher[data-mascot-state="error"] .mascot-arm-l,
+.chat-avatar-wrap[data-mascot-state="error"] .mascot-arm-l {
+  transform: rotate(-3deg);
+}
+
+/* Optional Walking Cycle (for future roaming/entrance states) */
+[data-mascot-walk="true"] .mascot-figure {
+  animation: mascotWalkBob 0.56s ease-in-out infinite;
+}
+
+[data-mascot-walk="true"] .mascot-leg-l {
+  animation: mascotLegSwingA 0.56s ease-in-out infinite;
+}
+
+[data-mascot-walk="true"] .mascot-leg-r {
+  animation: mascotLegSwingB 0.56s ease-in-out infinite;
+}
+
+[data-mascot-walk="true"] .mascot-arm-l {
+  animation: mascotWalkArmL 0.56s ease-in-out infinite;
+}
+
+[data-mascot-walk="true"] .mascot-arm-r {
+  animation: mascotWalkArmR 0.56s ease-in-out infinite;
+}
+
+/* ---------- Articulated Keyframes (transform & opacity only) ---------- */
+@keyframes mascotIdleFloat {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  50% { transform: translateY(-3.8%) scale(1.01, 0.992); }
+}
+
+@keyframes mascotIdleHead {
+  0%, 100% { transform: rotate(-1.5deg); }
+  50% { transform: rotate(1.5deg); }
+}
+
+@keyframes mascotIdleArmR {
+  0%, 100% { transform: rotate(-2deg); }
+  50% { transform: rotate(2.5deg); }
+}
+
+@keyframes mascotIdleArmL {
+  0%, 100% { transform: rotate(1.5deg); }
+  50% { transform: rotate(-1.5deg); }
+}
+
+@keyframes mascotAuraIdle {
+  0%, 100% { opacity: 0.55; transform: scale(0.98); }
+  50% { opacity: 0.9; transform: scale(1.04); }
+}
+
+@keyframes mascotWelcomeBody {
+  0% { transform: translateY(8%) scale(0.94); opacity: 0.72; }
+  32% { transform: translateY(-6%) scale(1.03); opacity: 1; }
+  65% { transform: translateY(1%) scale(0.99); }
+  100% { transform: translateY(0) scale(1); }
+}
+
+@keyframes mascotWelcomeHead {
+  0%, 100% { transform: rotate(0deg); }
+  30% { transform: rotate(-4deg); }
+  65% { transform: rotate(4deg); }
+}
+
+@keyframes mascotArmWave {
+  0%, 100% { transform: rotate(0deg); }
+  30% { transform: rotate(-11deg); }
+  68% { transform: rotate(5deg); }
+}
+
+@keyframes mascotArmLeftLift {
+  0%, 100% { transform: rotate(0deg); }
+  45% { transform: rotate(6deg); }
+}
+
+@keyframes mascotHoverHead {
+  0%, 100% { transform: rotate(2deg); }
+  50% { transform: rotate(5deg); }
+}
+
+@keyframes mascotThinkHead {
+  0%, 100% { transform: rotate(-5.5deg); }
+  50% { transform: rotate(-2deg); }
+}
+
+@keyframes mascotThinkArmR {
+  0%, 100% { transform: rotate(-8deg); }
+  50% { transform: rotate(-4deg); }
+}
+
+@keyframes mascotHappyBody {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  34% { transform: translateY(-8%) scale(0.98, 1.04); }
+  66% { transform: translateY(1%) scale(1.02, 0.98); }
+}
+
+@keyframes mascotHappyHead {
+  0%, 100% { transform: rotate(0deg); }
+  35% { transform: rotate(4deg); }
+  70% { transform: rotate(-3deg); }
+}
+
+@keyframes mascotConcernedHead {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(-5deg); }
+  60% { transform: rotate(3.5deg); }
+}
+
+@keyframes mascotHeaderBreathe {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-2.5%) scale(1.015); }
+}
+
+@keyframes mascotWalkBob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3.5%); }
+}
+
+@keyframes mascotLegSwingA {
+  0%, 100% { transform: rotate(-6deg); }
+  50% { transform: rotate(6deg); }
+}
+
+@keyframes mascotLegSwingB {
+  0%, 100% { transform: rotate(6deg); }
+  50% { transform: rotate(-6deg); }
+}
+
+@keyframes mascotWalkArmL {
+  0%, 100% { transform: rotate(7deg); }
+  50% { transform: rotate(-6deg); }
+}
+
+@keyframes mascotWalkArmR {
+  0%, 100% { transform: rotate(-7deg); }
+  50% { transform: rotate(4deg); }
+}
+
+@keyframes mascotPulseRing {
+  0% { transform: scale(0.98); opacity: 0.75; }
+  100% { transform: scale(1.18); opacity: 0; }
+}
+
+@keyframes mascotDotBounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.45; }
+  30% { transform: translateY(-3px); opacity: 1; }
+}
+
+@keyframes mascotEyePulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.96); }
+  50% { opacity: 0.92; transform: scale(1.06); }
+}
+
+/* ---------- Performance: pause when tab is hidden ---------- */
+.mascot-paused *,
+.mascot-paused {
+  animation-play-state: paused !important;
+}
+
+/* ---------- Reduced Motion Accessibility ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .mascot-launcher,
+  .mascot-launcher *,
+  .chat-avatar-wrap *,
+  .chat-panel,
+  .chat-panel-inner,
+  .chat-backdrop {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .mascot-figure,
+  .mascot-head-group,
+  .mascot-arm-l,
+  .mascot-arm-r,
+  .mascot-leg-l,
+  .mascot-leg-r {
+    transform: none !important;
+  }
+}

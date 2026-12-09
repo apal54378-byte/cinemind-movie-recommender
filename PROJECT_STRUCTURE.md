@@ -66,33 +66,70 @@ ML Projects - ADV/                      (repository root — the "project root")
 │   ├── watchlist.py                    Watchlist persistence (data/watchlist.json)
 │   ├── preferences.py                  Like/dislike → derived genres/themes (data/user_preferences.json)
 │   ├── insights.py                     Activity log + aggregated stats (data/recommendation_history.json)
-│   └── storage.py                      Atomic, cross-process JSON read/write helpers
+│   ├── storage.py                      Atomic, cross-process JSON read/write helpers
+│   ├── auth.py                         Register/login/logout, sessions, CSRF, email verify + reset
+│   ├── security.py                     Password hashing, email/username validation, CSRF helpers
+│   ├── models.py                       SQLAlchemy models (users, sessions, preferences, watchlist, tokens)
+│   ├── db.py                           Engine/session factory, additive schema migration
+│   ├── init_db.py                      Create tables + case-insensitive unique indexes (safe re-run)
+│   ├── migrate_guest_data.py           Import guest JSON documents into shared PostgreSQL state
+│   ├── user_data.py                    Account-scoped activity + recently viewed
+│   ├── user_context.py                 Shared guest/account resolution helpers
+│   ├── profile.py                      Authenticated profile payload + PATCH
+│   ├── rate_limit.py                   Process-local sliding-window limiter
+│   ├── emailer.py                      Optional SMTP verification / reset mail
+│   └── evaluation.py                   Offline ranking metrics (precision/recall/nDCG/genre)
 ├── frontend/                           Static single-page UI (no build step)
 │   ├── index.html                      Page shell: hero, carousel, rows, RecLab, modals, chat
 │   ├── css/
 │   │   ├── style.css                   Main styles
-│   │   └── responsive.css              Responsive/mobile styles
+│   │   ├── responsive.css              Responsive/mobile styles
+│   │   └── mascot.css                  CineMind mascot visuals, motion, reduced-motion rules
+│   ├── assets/
+│   │   └── mascot/
+│   │       ├── reference/              Official bot reference + transparent runtime cutout
+│   │       ├── parts/                  Optional layered parts (future true articulation)
+│   │       └── sprites/                Optional sprite sheets (future frame animation)
 │   └── js/
 │       ├── api.js                      API client (fetch wrapper + one method per route)
+│       ├── auth.js                     Gateway, sign-in/register, reset/verify, guest mode
 │       ├── app.js                      Main application logic / rendering / event wiring
 │       ├── utils.js                    Formatting helpers (year, rating, poster, escaping)
-│       └── notifications.js            Toast notification toasts
+│       ├── notifications.js            Toast notifications
+│       └── mascot/
+│           ├── mascot-config.js        Geometry, sizes, movement speeds, state weights
+│           ├── mascot-context.js       Single persistent DOM instance, sizing, mode flags
+│           ├── mascot-expressions.js   Blink, face expressions, floating emotes
+│           ├── mascot-movement.js      One transform-only roaming loop + safe bounds
+│           ├── mascot-behaviour.js     Weighted state machine + chat reactions
+│           └── mascot-controller.js    Lifecycle, mode sync, event bridge, rAF driver
 ├── models/                             Precomputed ML artifacts (loaded once at startup)
 │   ├── movie_metadata.csv              Catalogue: 9,828 rows × 10 columns
 │   ├── movie_embeddings.npy            float32 (9828, 384) normalized embeddings
 │   └── faiss_index.bin                 Serialized faiss.IndexFlatIP (9,828 vectors, dim 384)
 ├── notebook/
 │   └── CineMind.ipynb                  Offline modelling journey + artifact exporter
+├── scripts/
+│   ├── evaluate_recommendations.py     Offline recommendation metrics report
+│   ├── docker-entrypoint.sh            Wait for DB, init schema, start uvicorn
+│   └── setup_postgres*.py/.ps1         Local PostgreSQL bootstrap helpers
 ├── tests/
 │   ├── test_chatbot_groq.py            Groq provider, client lifecycle, chatbot fallbacks
+│   ├── test_auth.py                    Registration/login/session HTTP tests
+│   ├── test_email_account_flows.py     Verification, reset, rate-limit flows
+│   ├── test_evaluation.py              Ranking metric helpers
+│   ├── test_movies_pagination.py       Catalogue offset/limit/has_more contract
 │   └── test_targeted_fixes.py          Sentence-model loading, discovery paths, storage locking
-├── data/                               Local JSON "database" written at runtime (git-ignored)
+├── data/                               Preserved guest JSON snapshot / JSON-only fallback (git-ignored)
 │   ├── watchlist.json                  Saved movies
 │   ├── user_preferences.json           Likes/dislikes + derived genres/themes
 │   └── recommendation_history.json     Activity log (searches, recs, feedback…)
 ├── .env                                Local secrets (git-ignored) — NEVER read/committed
 ├── .env.example                        Documented template with placeholder values
 ├── .gitignore                          Excludes .env, data/, .venv/, and model artifacts
+├── Dockerfile                          Production image (non-root, healthcheck)
+├── docker-compose.yml                  App + PostgreSQL stack
+├── .dockerignore                       Keeps secrets/tests/notebooks out of the image
 ├── requirements.txt                    Python dependencies
 ├── README.md                           Setup, usage, API + module reference
 └── PROJECT_STRUCTURE.md                This document
@@ -113,6 +150,12 @@ ML Projects - ADV/                      (repository root — the "project root")
 | `backend/preferences.py` | Records likes/dislikes and re-derives preferred genres/themes from liked movies. | `add_feedback()`, `_recompute_tags()`, `get_preferences()` |
 | `backend/insights.py` | Best-effort activity log and aggregated statistics. | `log_event()`, `log_search()`, `log_recommendation()`, `get_insights()` |
 | `backend/storage.py` | Atomic JSON I/O with per-file thread locks **and** cross-process file locks. | `load_json()`, `save_json()`, `update_json()`, `_file_lock()` |
+| `backend/auth.py` | Cookie sessions, CSRF, password change/reset, email verification, account deletion, rate limiting. | `/auth/*` handlers |
+| `backend/models.py` / `backend/db.py` | SQLAlchemy models and engine; additive migration adds profile + verification columns. | `User`, `UserSession`, `EmailToken`, `init_db()` |
+| `backend/profile.py` | Builds the authenticated profile payload (stats, taste, recently viewed). | `build_profile()` |
+| `backend/rate_limit.py` | Dependency-free sliding-window limiter shared by auth endpoints. | `retry_after()`, `record()`, `client_key()` |
+| `backend/emailer.py` | Optional SMTP verification/reset mail; dev-only link logging. | `send_verification_email()`, `send_password_reset_email()` |
+| `backend/evaluation.py` | Pure ranking metrics used by the offline evaluation script and tests. | `precision_at_k()`, `ndcg_at_k()`, `genre_overlap()` |
 | `frontend/index.html` | The single page: hero, carousel, curated rows, Recommendation Lab, modals, chat panel. | section IDs referenced by `app.js` |
 | `frontend/js/api.js` | Thin `fetch` wrapper; auto-detects same-origin vs `http://127.0.0.1:8000`; one method per route. | `API.search()`, `API.recommend()`, `API.chat()`, … |
 | `frontend/js/app.js` | All rendering, event handling and state. | `App.init()`, `doSearch()`, `showMovieAndRecommend()`, `sendChat()`, `openDiscovery()`, `openWhatIf()` |
@@ -332,18 +375,16 @@ flowchart TD
   `data-search-title` also calls `showMovieAndRecommend()`.
 - **Validation:** `recommend()` (`app.py:276`) strips the title; empty → `HTTPException(400)`;
   `n` outside `1..20` → `HTTPException(400)`.
-- **Dispatch:** `personalized=False` → `engine.get_recommended_movie_details(title, n)`;
-  `personalized=True` → `engine.recommend_personalized(title, n, prefs_mod.get_preferences())`.
+- **Dispatch:** `personalized=False` calls `engine.get_recommended_movie_details(title, n)`; `personalized=True` calls `engine.recommend_personalized(title, n, scoped preferences + watchlist)`.
 - **Query representation (verified):** a recommendation query uses the **saved embedding of the
   *seed movie*** (row `movie_index` of `movie_embeddings.npy`), not a freshly embedded string.
   This is why no Sentence Transformer is needed for `/recommend`.
-- **FAISS search:** `loaded_faiss_index.search(query_vector, n + 10)` retrieves extra neighbours
-  so the seed and any exact-title duplicates can be skipped (`recommendation_engine.py:216`).
+- **FAISS search:** standard search keeps the existing `n + 10` lookup. Personalized search expands the FAISS candidate pool before filtering and diversity selection.
 - **Scoring:** each hit's score becomes `Semantic_Similarity = round(float(score), 4)`. Because
   the index is `IndexFlatIP` over **normalized** vectors, this score is cosine similarity.
-- **Ranking:** plain recommendations follow FAISS order. `recommend_personalized()` instead
-  computes `final_score = 0.5·semantic + 0.3·genre_match + 0.2·preference_match` and sorts by it
-  (`recommendation_engine.py:499–510`).
+- **Ranking:** standard recommendations preserve FAISS order. Personalized ranking scores candidate relevance 0.40, liked-movie similarity 0.30, preferred genres 0.15, seed genre overlap 0.10, and watchlist similarity 0.05.
+  It then applies a 0.12 genre/embedding redundancy penalty and, when alternatives exist, a 50% primary-genre cap. Disliked ids and titles are hard-filtered.
+  `recommend_personalized()` uses the existing movie embeddings and FAISS candidate search; it does not change model artifacts.
 - **Reasons:** `build_reasons()` (`recommendation_engine.py:347`) is purely deterministic — it
   compares genres, overview theme words, rating closeness, semantic score and (optionally) user
   preference genres. **No LLM is involved.**
@@ -415,8 +456,6 @@ flowchart TD
   is covered by a mocked unit test (`test_discovery_uses_semantic_path_when_model_available`).
 - **Grounded only:** both strategies draw exclusively from `movie_metadata`; titles are never
   synthesized.
-- ⚠️ **Minor code note:** `_rating_norm()` (`recommendation_engine.py:665`) is defined but never
-  called anywhere; the discovery rating boost uses `_rating.iloc[idx] / 10.0` directly.
 
 ---
 
@@ -727,6 +766,23 @@ flowchart TD
   list, then `_recompute_tags()` re-derives `preferred_genres`/`preferred_themes` (and
   `favorite_genres`) from the liked movies' real metadata — no ML retraining.
 
+### 11.3 Stage 7 shared guest-state migration
+
+The three legacy JSON documents (`watchlist.json`, `user_preferences.json`, and
+`recommendation_history.json`) can be imported with `python -m backend.migrate_guest_data`.
+The import is additive and idempotent; it preserves each
+document's JSON shape and does not rewrite or delete the source files. HTTP guest
+requests use these documents from PostgreSQL after all three are present in
+`guest_state`. The table has a document key and JSONB payload, with **no `user_id`**,
+so it represents the legacy shared guest state and never an account's private data.
+
+Updates lock one guest document row for the read-modify-write operation. If all
+documents have not been imported, auto mode continues to use the legacy JSON files;
+a partial import is rejected to avoid mixing stores. Direct route-function calls
+continue to use the JSON adapter for backwards-compatible tests. Deployments without
+`DATABASE_URL` also retain the JSON path. The copied files are a pre-migration
+recovery snapshot and do not receive later PostgreSQL writes.
+
 ---
 
 ## 12. API and Frontend Communication
@@ -913,10 +969,10 @@ route, and the backend function(s).
 | AI Discovery | `openDiscovery()` (`app.js:954`) → `API.aiDiscovery()` | `POST /ai-discovery` | `app.ai_discovery()` (`app.py:532`) → `engine.discover_movies()` → `_load_sentence_model()` |
 | What-If | `openWhatIf()` (`app.js:988`) → `API.whatIf()` | `POST /what-if` | `app.what_if()` (`app.py:487`) → `chatbot.parse_whatif_phrase()` → `engine.what_if_recommendations()` |
 | Compare | `openCompare()` (`app.js:648`) → `API.compare()` | `POST /compare` | `app.compare()` (`app.py:440`) → `engine.find_movie_index_by_id()` / `_pairwise_similarity()` |
-| Toggle watchlist | `toggleWatchlist()` (`app.js:571`) → `API.watchlistAdd/Remove()` | `POST /watchlist/add`, `DELETE /watchlist/remove/{id}` | `watchlist.add_to_watchlist()` / `remove_from_watchlist()` → `storage.update_json()` |
-| Like / dislike | `sendFeedback()` (`app.js:591`) → `API.feedback()` | `POST /preferences/feedback` | `preferences.add_feedback()` → `_recompute_tags()` → `storage.update_json()` |
+| Toggle watchlist | `toggleWatchlist()` (`app.js:571`) → `API.watchlistAdd/Remove()` | `POST /watchlist/add`, `DELETE /watchlist/remove/{id}` | Authenticated: user-scoped PostgreSQL; guest: shared `guest_state` after migration or JSON fallback |
+| Like / dislike | `sendFeedback()` (`app.js:591`) → `API.feedback()` | `POST /preferences/feedback` | Authenticated: user-scoped PostgreSQL; guest: shared `guest_state` after migration or JSON fallback |
 | Preferences panel | `openPreferences()` (`app.js:819`) → `API.preferences()` | `GET /preferences` | `preferences.get_preferences()` |
-| Insights / history | `openInsights()` / `openHistory()` → `API.insights()` | `GET /insights` | `insights.get_insights()` |
+| Insights / history | `openInsights()` / `openHistory()` → `API.insights()` | `GET /insights` | Authenticated: user-scoped PostgreSQL; guest: shared `guest_state` after migration or JSON fallback |
 
 **Fastest way to trace a bug end-to-end:**
 

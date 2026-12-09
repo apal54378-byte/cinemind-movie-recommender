@@ -1,0 +1,26 @@
+.git
+.gitignore
+.venv
+venv
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# Secrets and local state never belong in an image
+.env
+.env.*
+!.env.example
+data
+models/*.lock
+
+# Developer tooling / notebooks / tests
+notebook
+tests
+*.log
+*.tmp
+node_modules
+.vscode
+.idea

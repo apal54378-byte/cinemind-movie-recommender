@@ -4,13 +4,36 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CineMind</title>
-  <link rel="stylesheet" href="css/style.css?v=20261106e" />
-  <link rel="stylesheet" href="css/responsive.css?v=20261106e" />
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
+  <link rel="mask-icon" href="assets/favicon.svg" color="#E50914" />
+  <link rel="preload" as="image" href="assets/mascot/cinemind-bot.png" />
+  <meta name="theme-color" content="#070607" />
+  <meta name="description" content="CineMind — semantic movie recommendations from a local catalogue of 9,828 films. Find the right story for every mood." />
+  <link rel="stylesheet" href="css/style.css?v=20261209c" />
+  <link rel="stylesheet" href="css/responsive.css?v=20261209c" />
+  <link rel="stylesheet" href="css/mascot.css?v=20261209c" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
 </head>
-<body>
+<body class="auth-gated">
+
+  <!-- The application stays hidden until the server session is checked or the visitor explicitly continues as a guest. -->
+  <section id="authGateway" class="auth-gateway" aria-labelledby="gatewayTitle">
+    <div class="auth-gateway-card">
+      <div class="auth-gateway-brand"><span>Cine</span><span>Mind</span></div>
+      <span class="auth-gateway-kicker">YOUR NEXT GREAT MOVIE</span>
+      <h1 id="gatewayTitle">Find films that feel like <em>you.</em></h1>
+      <p>Discover stories worth staying in for. Sign in to keep your watchlist and movie taste with you.</p>
+      <div class="auth-gateway-actions">
+        <button id="gatewayLoginBtn" class="btn btn-primary" type="button">Sign in</button>
+        <button id="gatewayRegisterBtn" class="btn auth-gateway-secondary" type="button">Create account</button>
+        <button id="gatewayGuestBtn" class="auth-gateway-guest" type="button">Continue as Guest <span aria-hidden="true">→</span></button>
+      </div>
+      <div class="auth-gateway-foot"><span class="auth-gateway-dot"></span> Local movie discovery · <span id="gatewayFilmCount">9,828</span> films</div>
+    </div>
+    <div class="auth-gateway-art" aria-hidden="true"><div class="gateway-orbit gateway-orbit-one"></div><div class="gateway-orbit gateway-orbit-two"></div><div class="gateway-film-mark"><svg viewBox="0 0 24 24" fill="none"><path d="M3 4h2.5l3 9 3-9h2.5l3 9 3-9H21v16h-2.5V9l-3 9h-2.5l-3-9v11H3z" fill="#ffffff"/></svg></div></div>
+  </section>
 
   <!-- Scroll progress bar + cursor light -->
   <div id="scrollProgress" class="scroll-progress" aria-hidden="true"></div>
@@ -49,6 +72,26 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6.5L4.6 19a2 2 0 0 0 1.8 2.9h11.2a2 2 0 0 0 1.8-2.9L14 9.5V3"/><path d="M7.5 14h9"/></svg>
         <span class="nav-lab-label">Recommendation Lab</span>
       </button>
+
+      <div class="auth-area">
+        <button id="authSignInBtn" class="btn auth-signin" type="button" aria-haspopup="dialog" aria-label="Sign in or create an account">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <span>Sign in / Register</span>
+        </button>
+        <div id="authUserChip" class="auth-user hidden">
+          <button id="profileMenuBtn" class="profile-menu-trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="profileDropdown">
+            <span id="profileAvatarChip" class="profile-avatar-chip" aria-hidden="true">🎬</span>
+            <span id="authUsername" class="auth-username"></span>
+            <span class="profile-menu-chevron" aria-hidden="true">⌄</span>
+          </button>
+          <div id="profileDropdown" class="profile-dropdown hidden" role="menu">
+            <button id="openProfileBtn" type="button" role="menuitem">My profile</button>
+            <button id="editProfileBtn" type="button" role="menuitem">Edit profile</button>
+            <button id="openAccountSettingsBtn" type="button" role="menuitem">Account settings</button>
+            <button id="authSignOutBtn" class="profile-dropdown-signout" type="button" role="menuitem">Sign out</button>
+          </div>
+        </div>
+      </div>
 
       <button id="chatToggleBtn" class="btn btn-ghost chat-toggle">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -250,6 +293,19 @@
         <!-- personalized picks injected by app.js -->
       </div>
     </section>
+
+    <!-- ============ RECENTLY VIEWED (per visitor / account) ============ -->
+    <section id="recentlyViewedSection" class="row-section hidden">
+      <div class="row-header">
+        <h3 class="row-title">
+          <span class="row-icon">🕘</span> Recently Viewed
+        </h3>
+        <span class="row-sub" id="recentlyViewedCount"></span>
+      </div>
+      <div class="row-scroll" id="recentlyViewedRow">
+        <!-- movies you opened injected by app.js -->
+      </div>
+    </section>
     <div id="genreRowsContainer">
       <!-- genre rows injected by app.js -->
     </div>
@@ -258,13 +314,14 @@
     <section id="welcomeSection" class="welcome hidden">
       <div class="welcome-content">
         <h2 class="welcome-title">Find Your Next<br/><span class="gradient-text">Favorite Movie</span></h2>
-        <!-- <p class="welcome-desc">Search from a catalogue of <strong id="welcomeCount">9,828</strong> films and discover similar movies using semantic AI.</p> -->
+        <p class="welcome-desc">Search from a catalogue of <strong id="welcomeCount">9,828</strong> films and discover similar movies using semantic AI.</p>
         <div class="welcome-suggestions">
           <span>Try:</span>
           <button class="chip" data-search="Interstellar">Interstellar</button>
           <button class="chip" data-search="The Dark Knight">The Dark Knight</button>
           <button class="chip" data-search="Avengers">Avengers</button>
         </div>
+        <button class="btn btn-ghost welcome-browse" type="button" id="browseCatalogueBtn">Browse all 9,828 films</button>
       </div>
     </section>
 
@@ -395,43 +452,103 @@
     </div>
   </div>
 
-  <!-- ============ FLOATING CHAT LAUNCHER ============ -->
-  <button id="chatLauncher" class="chat-launcher" aria-label="Open CineMind chat">
-    <div class="launcher-pulse"></div>
-    <div class="launcher-pulse launcher-pulse-2"></div>
-    <svg class="launcher-icon-open" width="28" height="28" viewBox="0 0 24 24" fill="none">
-      <path d="M3 4h2.5l3 9 3-9h2.5l3 9 3-9H21v16h-2.5V9l-3 9h-2.5l-3-9v11H3z" fill="#ffffff"/>
-    </svg>
-    <svg class="launcher-icon-close" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-      <path d="M18 6 6 18M6 6l12 12"/>
-    </svg>
-    <span class="launcher-badge"></span>
+  <!-- ============ FLOATING CHAT LAUNCHER (MASCOT) ============ -->
+  <button
+    id="chatLauncher"
+    class="chat-launcher mascot-launcher"
+    type="button"
+    aria-label="Open CineMind AI Assistant"
+    aria-expanded="false"
+    aria-controls="chatPanel"
+    data-mascot-state="idle"
+  >
+    <span class="mascot-aura" aria-hidden="true"></span>
+    <span class="mascot-ring" aria-hidden="true"></span>
+    <span class="mascot-stage" aria-hidden="true">
+      <span class="mascot-figure">
+        <img
+          class="mascot-img mascot-fallback-img"
+          src="assets/mascot/cinemind-bot.png"
+          alt="CineMind AI Robot Mascot"
+          width="512"
+          height="788"
+          decoding="async"
+          draggable="false"
+        />
+        <span class="mascot-rig">
+          <img class="mascot-part mascot-leg-l" src="assets/mascot/parts/leg-left.png" data-part="leg-left" alt="" width="512" height="788" decoding="async" draggable="false" />
+          <img class="mascot-part mascot-leg-r" src="assets/mascot/parts/leg-right.png" data-part="leg-right" alt="" width="512" height="788" decoding="async" draggable="false" />
+          <img class="mascot-part mascot-torso" src="assets/mascot/parts/torso.png" data-part="torso" alt="" width="512" height="788" decoding="async" draggable="false" />
+          <img class="mascot-part mascot-arm-l" src="assets/mascot/parts/arm-left.png" data-part="arm-left" alt="" width="512" height="788" decoding="async" draggable="false" />
+          <img class="mascot-part mascot-arm-r" src="assets/mascot/parts/arm-right.png" data-part="arm-right" alt="" width="512" height="788" decoding="async" draggable="false" />
+          <span class="mascot-head-group">
+            <img class="mascot-part mascot-head" src="assets/mascot/parts/head.png" data-part="head" alt="" width="512" height="788" decoding="async" draggable="false" />
+            <img class="mascot-part mascot-eyes-open" src="assets/mascot/parts/eyes-open.png" data-part="eyes-open" alt="" width="512" height="788" decoding="async" draggable="false" />
+            <img class="mascot-part mascot-eyes-closed" src="assets/mascot/parts/eyes-closed.png" data-part="eyes-closed" alt="" width="512" height="788" decoding="async" draggable="false" />
+            <span class="mascot-eye-glow"></span>
+          </span>
+        </span>
+      </span>
+    </span>
+    <span class="mascot-status-pill" aria-hidden="true">
+      <span class="mascot-thinking-dots"><span></span><span></span><span></span></span>
+    </span>
+    <span class="launcher-badge" aria-hidden="true"></span>
+    <span class="sr-only">Open CineMind AI Assistant</span>
   </button>
 
   <!-- ============ PREMIUM CHATBOT PANEL ============ -->
-  <aside id="chatPanel" class="chat-panel">
+  <aside id="chatPanel" class="chat-panel" data-mascot-state="idle" aria-label="CineMind AI Assistant">
     <!-- Backdrop for mobile -->
     <div class="chat-backdrop" id="chatBackdrop"></div>
 
     <div class="chat-panel-inner">
-      <!-- Header with gradient + animated avatar -->
+      <!-- Header with dark cinematic gradient + animated mascot avatar -->
       <div class="chat-header">
         <div class="chat-header-content">
-          <div class="chat-avatar-wrap">
+          <div class="chat-avatar-wrap" id="chatMascotAvatar" data-mascot-state="idle">
             <div class="chat-avatar">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-                <path d="M3 4h2.5l3 9 3-9h2.5l3 9 3-9H21v16h-2.5V9l-3 9h-2.5l-3-9v11H3z" fill="#ffffff"/>
-              </svg>
+              <span class="mascot-stage mascot-stage--header" aria-hidden="true">
+                <span class="mascot-figure">
+                  <img
+                    class="mascot-img mascot-fallback-img"
+                    src="assets/mascot/cinemind-bot.png"
+                    alt="CineMind AI Robot Mascot"
+                    width="512"
+                    height="788"
+                    decoding="async"
+                    draggable="false"
+                  />
+                  <span class="mascot-rig">
+                    <img class="mascot-part mascot-leg-l" src="assets/mascot/parts/leg-left.png" data-part="leg-left" alt="" width="512" height="788" decoding="async" draggable="false" />
+                    <img class="mascot-part mascot-leg-r" src="assets/mascot/parts/leg-right.png" data-part="leg-right" alt="" width="512" height="788" decoding="async" draggable="false" />
+                    <img class="mascot-part mascot-torso" src="assets/mascot/parts/torso.png" data-part="torso" alt="" width="512" height="788" decoding="async" draggable="false" />
+                    <img class="mascot-part mascot-arm-l" src="assets/mascot/parts/arm-left.png" data-part="arm-left" alt="" width="512" height="788" decoding="async" draggable="false" />
+                    <img class="mascot-part mascot-arm-r" src="assets/mascot/parts/arm-right.png" data-part="arm-right" alt="" width="512" height="788" decoding="async" draggable="false" />
+                    <span class="mascot-head-group">
+                      <img class="mascot-part mascot-head" src="assets/mascot/parts/head.png" data-part="head" alt="" width="512" height="788" decoding="async" draggable="false" />
+                      <img class="mascot-part mascot-eyes-open" src="assets/mascot/parts/eyes-open.png" data-part="eyes-open" alt="" width="512" height="788" decoding="async" draggable="false" />
+                      <img class="mascot-part mascot-eyes-closed" src="assets/mascot/parts/eyes-closed.png" data-part="eyes-closed" alt="" width="512" height="788" decoding="async" draggable="false" />
+                      <span class="mascot-eye-glow"></span>
+                    </span>
+                  </span>
+                </span>
+              </span>
             </div>
-            <span class="chat-online-dot"></span>
+            <span class="chat-online-dot" aria-hidden="true"></span>
           </div>
           <div class="chat-brand-info">
-            <h3><span>Cine</span><span class="chat-brand-accent">Mind</span></h3>
+            <h3><span>Cine</span><span class="chat-brand-accent">Mind</span> <span class="chat-brand-role">AI Assistant</span></h3>
             <div class="chat-status-row">
-              <span class="chat-status">● Online</span>
+              <span class="chat-status" id="chatStatusText" aria-live="polite">● Online</span>
             </div>
           </div>
-          <button id="chatCloseBtn" class="chat-close">
+          <label class="chat-personalize" title="Use your likes and dislikes to rank chat results">
+            <input type="checkbox" id="chatPersonalizeToggle" role="switch" aria-checked="true" aria-label="Personalize chat recommendations" checked />
+            <span class="chat-personalize-track"><span class="chat-personalize-thumb"></span></span>
+            <span class="chat-personalize-label">For you</span>
+          </label>
+          <button id="chatCloseBtn" class="chat-close" type="button" aria-label="Close CineMind AI Assistant">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
           </button>
         </div>
@@ -454,6 +571,16 @@
         <button class="quick-reply" data-msg="Recommend sci-fi movies like Inception">
           🌀 Sci-fi like Inception
         </button>
+        <button class="quick-reply" data-msg="Suggest something funny">Funny movies</button>
+        <button class="quick-reply" data-msg="Recommend a thriller">Thriller</button>
+        <button class="quick-reply" data-msg="Aaj kuch comedy dekhna hai">Hinglish comedy</button>
+        <button class="quick-reply" data-msg="Kuch emotional movie suggest karo">Emotional pick</button>
+        <button class="quick-reply" data-msg="I am feeling bored">Feeling bored</button>
+        <button class="quick-reply" data-msg="Mera movie taste kya hai?">My taste</button>
+        <button class="quick-reply" data-msg="Watchlist dikhao">Watchlist</button>
+        <button class="quick-reply" data-msg="Why this movie?">Why this?</button>
+        <button class="quick-reply" data-msg="Suggest something romantic">Romantic</button>
+        <button class="quick-reply" data-msg="Kuch suspenseful movies batao">Suspense</button>
       </div>
 
       <!-- Input bar -->
@@ -469,6 +596,86 @@
       </form>
     </div>
   </aside>
+
+  <!-- ============ AUTH MODAL ============ -->
+  <div id="authModal" class="modal auth-modal hidden" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
+    <div class="modal-backdrop" data-auth-close></div>
+    <div class="modal-card auth-card">
+      <button class="modal-close" id="authCloseBtn" type="button" aria-label="Close sign in">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+      <div class="auth-head">
+        <span class="modal-kicker"><span class="modal-kicker-dot"></span> CineMind account</span>
+        <h2 id="authModalTitle">Welcome back</h2>
+        <p id="authSubtitle">Sign in to keep your watchlist and taste profile across devices.</p>
+      </div>
+
+      <div class="auth-tabs" role="tablist" aria-label="Authentication">
+        <button class="auth-tab active" type="button" data-auth-tab="login" role="tab" aria-selected="true">Sign in</button>
+        <button class="auth-tab" type="button" data-auth-tab="register" role="tab" aria-selected="false">Create account</button>
+      </div>
+
+      <form id="authLoginForm" class="auth-form" autocomplete="on">
+        <label class="auth-field">
+          <span>Email</span>
+          <input type="email" id="authLoginEmail" autocomplete="email" required />
+        </label>
+        <label class="auth-field">
+          <span>Password</span>
+          <input type="password" id="authLoginPassword" autocomplete="current-password" required />
+        </label>
+        <p class="auth-alt-row">
+          <button class="auth-alt-link" type="button" id="authForgotLink">Forgot password?</button>
+        </p>
+        <button class="btn btn-primary auth-submit" type="submit">Sign in</button>
+      </form>
+
+      <form id="authRegisterForm" class="auth-form hidden" autocomplete="on">
+        <label class="auth-field">
+          <span>Username</span>
+          <input type="text" id="authRegisterUsername" autocomplete="username" minlength="3" maxlength="50" required />
+        </label>
+        <label class="auth-field">
+          <span>Email</span>
+          <input type="email" id="authRegisterEmail" autocomplete="email" required />
+        </label>
+        <label class="auth-field">
+          <span>Password</span>
+          <input type="password" id="authRegisterPassword" autocomplete="new-password" minlength="8" maxlength="128" required />
+          <small>8–128 characters, with at least one letter and one digit.</small>
+        </label>
+        <button class="btn btn-primary auth-submit" type="submit">Create account</button>
+      </form>
+
+      <form id="authForgotForm" class="auth-form hidden" autocomplete="on">
+        <p class="auth-form-note">Enter the email on your account and we will send a reset link that expires in one hour.</p>
+        <label class="auth-field">
+          <span>Email</span>
+          <input type="email" id="authForgotEmail" autocomplete="email" required />
+        </label>
+        <button class="btn btn-primary auth-submit" type="submit">Send reset link</button>
+        <button class="auth-alt-link auth-back-link" type="button" id="authBackToLogin">Back to sign in</button>
+      </form>
+
+      <form id="authResetForm" class="auth-form hidden" autocomplete="on">
+        <p class="auth-form-note">Choose a new password. This signs you out of every device.</p>
+        <input type="hidden" id="authResetToken" />
+        <label class="auth-field">
+          <span>New password</span>
+          <input type="password" id="authResetPassword" autocomplete="new-password" minlength="8" maxlength="128" required />
+          <small>8–128 characters, with at least one letter and one digit.</small>
+        </label>
+        <label class="auth-field">
+          <span>Confirm new password</span>
+          <input type="password" id="authResetConfirm" autocomplete="new-password" minlength="8" maxlength="128" required />
+        </label>
+        <button class="btn btn-primary auth-submit" type="submit">Update password</button>
+        <button class="auth-alt-link auth-back-link" type="button" id="authResetCancel">Back to sign in</button>
+      </form>
+
+      <p class="auth-note">Guest browsing stays available without an account. Sign in only to save personal data.</p>
+    </div>
+  </div>
 
   <!-- ============ FOOTER ============ -->
   <footer class="site-footer" role="contentinfo">
@@ -488,6 +695,7 @@
 
         <nav class="footer-nav" aria-label="Footer navigation">
           <a href="#" data-footer-home>Explore</a>
+          <a href="#" data-browse-catalogue>Browse catalogue</a>
           <a href="#" data-lab-tab="discovery">AI Discovery</a>
           <a href="#" data-lab-tab="watchlist">Watchlist</a>
           <a href="#" data-lab-tab="history">History</a>
@@ -571,36 +779,14 @@
           posterWrap.style.transform = '';
         });
       }
-
-      if (window.IntersectionObserver) {
-        var io = new IntersectionObserver(function (entries) {
-          entries.forEach(function (en) {
-            var el = en.target;
-            if (!el._done && en.isIntersecting) {
-              el._done = true;
-              var target = parseFloat(el.dataset.count);
-              var start = null;
-              function frame(t) {
-                if (!start) start = t;
-                var p = Math.min((t - start) / 1500, 1);
-                var eased = 1 - Math.pow(1 - p, 3);
-                el.textContent = Math.round(target * eased).toLocaleString('en-US');
-                if (p < 1) requestAnimationFrame(frame);
-                else el.textContent = el.dataset.full;
-              }
-              requestAnimationFrame(frame);
-            }
-          });
-        }, { threshold: 0.4 });
-        document.querySelectorAll('[data-count]').forEach(function (s) {
-          io.observe(s);
-        });
-      }
     })();
   </script>
-  <script src="js/notifications.js"></script>
+  <script src="js/notifications.js?v=20261208a"></script>
   <script src="js/utils.js"></script>
-  <script src="js/api.js"></script>
-  <script src="js/app.js?v=20261106c"></script>
+  <script src="js/api.js?v=20261209d"></script>
+  <script src="js/auth.js?v=20261208d"></script>
+  <script src="js/mascot/mascot-config.js?v=20261209c"></script>
+  <script src="js/mascot/mascot-controller.js?v=20261209c"></script>
+  <script src="js/app.js?v=20261209d"></script>
 </body>
 </html>

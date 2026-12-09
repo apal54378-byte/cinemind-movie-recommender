@@ -12,12 +12,15 @@ Endpoints:
 """
 
 import os
+import re
 from pathlib import Path
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 from typing import Optional
 
 # Load env vars from .env if python-dotenv is available (optional).
@@ -33,7 +36,61 @@ from . import chatbot as chatbot_module
 from . import watchlist as watchlist_mod
 from . import preferences as prefs_mod
 from . import insights as insights_mod
+from . import user_data
+from . import rate_limit
 from .chatbot import parse_whatif_phrase
+from .auth import (
+    get_optional_db,
+    get_optional_user,
+    require_csrf,
+    router as auth_router,
+)
+from .profile import router as profile_router
+from .models import User
+from .user_context import (
+    reset_user_context,
+    set_user_context,
+)
+
+# ------------------------------------------------------------------
+# CORS / origin configuration
+# ------------------------------------------------------------------
+_DEFAULT_ORIGINS = [
+    "http://127.0.0.1:8000",
+    "http://localhost:8000",
+    "http://127.0.0.1:5500",
+    "http://localhost:5500",
+    "http://localhost:3000",
+]
+
+
+def _allowed_origins() -> list[str]:
+    raw = os.getenv("ALLOWED_ORIGINS", "").strip()
+    if not raw:
+        return list(_DEFAULT_ORIGINS)
+    values = []
+    for item in raw.split(","):
+        value = item.strip().rstrip("/")
+        if value and value != "*":
+            values.append(value)
+    return values or list(_DEFAULT_ORIGINS)
+
+
+def _dev_origin_regex() -> str | None:
+    if os.getenv("ENV", "development").strip().lower() == "production":
+        return None
+    return r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
+
+
+def _origin_is_allowed(origin: str | None) -> bool:
+    if not origin:
+        return True
+    value = origin.strip().rstrip("/")
+    if value in _allowed_origins():
+        return True
+    regex = _dev_origin_regex()
+    return bool(regex and re.match(regex, value))
+
 
 # ------------------------------------------------------------------
 # App setup
@@ -57,20 +114,52 @@ if _FRONTEND_DIR.exists():
     # preview of the frontend/ folder (IDE live preview, Live Server, etc.).
     _CSS_DIR = _FRONTEND_DIR / "css"
     _JS_DIR = _FRONTEND_DIR / "js"
+    _ASSETS_DIR = _FRONTEND_DIR / "assets"
     if _CSS_DIR.exists():
         app.mount("/css", StaticFiles(directory=str(_CSS_DIR)), name="css")
     if _JS_DIR.exists():
         app.mount("/js", StaticFiles(directory=str(_JS_DIR)), name="js")
+    if _ASSETS_DIR.exists():
+        app.mount("/assets", StaticFiles(directory=str(_ASSETS_DIR)), name="assets")
 
-# Allow cross-origin requests. The frontend is served from this same
-# origin normally, but a preview panel / separate host must also work.
+# Allow cross-origin requests from the approved frontend origins.
+# Credentialed requests (session cookies) cannot use a wildcard origin,
+# so development uses explicit localhost/127.0.0.1 origins plus a
+# localhost-only regex; production uses ALLOWED_ORIGINS exclusively.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_allowed_origins(),
+    allow_origin_regex=_dev_origin_regex(),
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=[
+        "Content-Type",
+        "Authorization",
+        "X-CSRF-Token",
+        "X-Requested-With",
+    ],
 )
+
+
+@app.middleware("http")
+async def _origin_guard(request: Request, call_next):
+    """Reject state-changing browser requests from unapproved origins.
+
+    Non-browser clients (and the test client) do not send an Origin
+    header, so they are unaffected. This complements SameSite=Lax and
+    the CSRF token check for cookie-authenticated mutations.
+    """
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        origin = request.headers.get("origin")
+        if origin and not _origin_is_allowed(origin):
+            return JSONResponse(
+                status_code=403, content={"detail": "Origin not allowed."}
+            )
+    return await call_next(request)
+
+
+app.include_router(auth_router)
+app.include_router(profile_router)
 
 
 # ------------------------------------------------------------------
@@ -83,7 +172,13 @@ class RecommendRequest(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    message: str
+    message: str = Field(min_length=1, max_length=500)
+    history: list[str] = Field(default_factory=list, max_length=10)
+    exclude_titles: list[str] = Field(default_factory=list, max_length=20)
+    personalized: bool = False
+    # Small, client-supplied references to the last shown cards. Lets
+    # follow-ups like "isko like karo" resolve without server state.
+    last_recommendations: list[dict] = Field(default_factory=list, max_length=10)
 
 
 class WatchlistAddRequest(BaseModel):
@@ -139,6 +234,12 @@ def _clean(obj):
     return obj
 
 
+def _as_user(value) -> User | None:
+    """Normalise FastAPI's ``Depends`` default for direct unit-test calls."""
+    return value if isinstance(value, User) else None
+
+
+
 # ------------------------------------------------------------------
 # Endpoints
 # ------------------------------------------------------------------
@@ -166,12 +267,18 @@ def api_info():
         "embedding_dim": int(engine.loaded_movie_embeddings.shape[1]),
         "endpoints": [
             "GET  /api               (this health check)",
-            "GET  /movies?limit&sort_by",
+            "POST /auth/change-password  / GET /auth/sessions",
+            "POST /auth/logout-all  / POST /auth/delete-account",
+            "GET  /movies?limit&offset&sort_by",
             "GET  /search?q=TITLE",
             "POST /recommend  {movie, n, personalized}",
             "GET  /movie/{movie_id}",
+            "GET  /recently-viewed",
             "POST /chat       {message}",
             "GET  /watchlist  / POST /watchlist/add  / DELETE /watchlist/remove/{id}",
+            "GET  /profile  / PATCH /profile (authenticated profile)",
+            "POST /auth/verify-email/confirm  / POST /auth/verify-email/resend",
+            "POST /auth/password-reset/request  / POST /auth/password-reset/confirm",
             "POST /preferences/feedback   +  POST /preferences/reset",
             "GET  /insights",
             "POST /compare  {movies:[...]}",
@@ -184,6 +291,7 @@ def api_info():
 @app.get("/movies")
 def list_movies(
     limit: int = Query(50, description="Number of movies to return"),
+    offset: int = Query(0, ge=0, description="Skip this many movies (pagination)"),
     sort_by: str = Query(
         "popularity",
         description=(
@@ -254,12 +362,23 @@ def list_movies(
     else:  # default: popularity
         results = df.sort_values("Popularity", ascending=False)
 
-    results = results.head(limit)
-    return {"results": _clean([row.to_dict() for _, row in results.iterrows()])}
+    total = int(len(results))
+    page = results.iloc[offset:offset + limit]
+    return {
+        "results": _clean([row.to_dict() for _, row in page.iterrows()]),
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "has_more": offset + len(page) < total,
+    }
 
 
 @app.get("/search")
-def search_movies(q: str = Query(..., description="Movie title to search")):
+def search_movies(
+    q: str = Query(..., description="Movie title to search"),
+    user: User | None = Depends(get_optional_user),
+    db: Session | None = Depends(get_optional_db),
+):
     """
     Search movies by title using local metadata.
     Returns a list of matching movies (substring match, case-insensitive).
@@ -268,12 +387,21 @@ def search_movies(q: str = Query(..., description="Movie title to search")):
     if not q:
         raise HTTPException(status_code=400, detail="Query 'q' is required.")
     results = engine.search_movies(q, limit=10)
-    insights_mod.log_search(q, kind="search")
+    current_user = _as_user(user)
+    if current_user is not None:
+        user_data.log_search(db, current_user.id, q, kind="search")
+    else:
+        insights_mod.log_search(q, kind="search")
     return {"query": q, "results": _clean(results)}
 
 
 @app.post("/recommend")
-def recommend(req: RecommendRequest):
+def recommend(
+    req: RecommendRequest,
+    user: User | None = Depends(get_optional_user),
+    db: Session | None = Depends(get_optional_db),
+    _csrf: None = Depends(require_csrf),
+):
     """
     Get recommendations for a movie title using the local
     Sentence Transformer + FAISS engine.
@@ -287,9 +415,24 @@ def recommend(req: RecommendRequest):
     if not (1 <= n <= 20):
         raise HTTPException(status_code=400, detail="'n' must be between 1 and 20.")
 
+    current_user = _as_user(user)
+    if req.personalized and current_user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Sign in to use personalized recommendations.",
+        )
+
     if req.personalized:
+        preferences = (
+            user_data.get_preferences(db, current_user.id)
+            if current_user is not None
+            else prefs_mod.get_preferences()
+        )
+        if current_user is not None:
+            # The current account's watchlist is a softer taste signal.
+            preferences["watchlist"] = user_data.get_watchlist(db, current_user.id)
         selected, recommendations = engine.recommend_personalized(
-            title, n, prefs_mod.get_preferences()
+            title, n, preferences
         )
     else:
         selected, recommendations = engine.get_recommended_movie_details(title, n)
@@ -297,7 +440,12 @@ def recommend(req: RecommendRequest):
     if selected is None:
         raise HTTPException(status_code=404, detail=f"Movie '{title}' not found.")
 
-    insights_mod.log_recommendation(title, recommendations, kind="recommend")
+    if current_user is not None:
+        user_data.log_recommendation(
+            db, current_user.id, title, recommendations, kind="recommend"
+        )
+    else:
+        insights_mod.log_recommendation(title, recommendations, kind="recommend")
 
     return {
         "selected_movie": _clean(selected),
@@ -307,21 +455,129 @@ def recommend(req: RecommendRequest):
 
 
 @app.get("/movie/{movie_id}")
-def movie_details(movie_id: str):
+def movie_details(
+    movie_id: str,
+    user: User | None = Depends(get_optional_user),
+    db: Session | None = Depends(get_optional_db),
+):
     """
     Get full details of a movie by its movie_id (from local metadata).
 
     The engine coerces both string and numeric ids, so "123" and 123 both
-    resolve to the same movie.
+    resolve to the same movie. Opening these details also records a
+    best-effort "view" event so the Recently Viewed row can be built.
     """
     details = engine.get_movie_details(movie_id)
     if details is None:
         raise HTTPException(status_code=404, detail=f"movie_id '{movie_id}' not found.")
+
+    current_user = _as_user(user)
+    title = details.get("Title", "")
+    if current_user is not None:
+        user_data.log_view(db, current_user.id, movie_id, title)
+    else:
+        insights_mod.log_view(movie_id, title)
     return _clean(details)
 
 
+# ------------------------------------------------------------------
+# Chat helpers: rate limiting, explicit actions, intent analytics
+# ------------------------------------------------------------------
+CHAT_RATE_LIMIT = 30          # requests
+CHAT_RATE_WINDOW_SECONDS = 60
+
+
+def _chat_rate_key(request: Request | None, current_user: User | None) -> str | None:
+    if current_user is not None:
+        return f"user:{current_user.id}"
+    if request is None:
+        return None
+    return rate_limit.client_key(request)
+
+
+def _enforce_chat_rate_limit(key: str | None) -> int:
+    """Return seconds to wait when limited, else 0 (and record the hit)."""
+    if not key:
+        return 0
+    wait = rate_limit.retry_after(
+        "chat", key, CHAT_RATE_LIMIT, CHAT_RATE_WINDOW_SECONDS
+    )
+    if wait:
+        return wait
+    rate_limit.record("chat", key, CHAT_RATE_WINDOW_SECONDS)
+    return 0
+
+
+def _execute_chat_actions(actions, current_user: User | None, db: Session | None):
+    """Run explicit user-requested actions after the chatbot reply.
+
+    The chatbot never touches storage directly. It only returns action
+    intents; this request-scoped helper performs them with the correct
+    guest/account backend.
+    """
+    results = []
+    for action in actions or []:
+        if not isinstance(action, dict):
+            continue
+        kind = action.get("type")
+        movie_id = action.get("movie_id")
+        if kind not in {"like", "dislike", "watchlist_add", "watchlist_remove"}:
+            continue
+        if movie_id is None:
+            continue
+        try:
+            if current_user is not None and db is not None:
+                if kind in {"like", "dislike"}:
+                    user_data.add_feedback(db, current_user.id, movie_id, kind)
+                elif kind == "watchlist_add":
+                    user_data.add_to_watchlist(db, current_user.id, movie_id)
+                else:
+                    user_data.remove_from_watchlist(db, current_user.id, movie_id)
+            else:
+                if kind in {"like", "dislike"}:
+                    prefs_mod.add_feedback(movie_id, kind)
+                elif kind == "watchlist_add":
+                    watchlist_mod.add_to_watchlist(movie_id)
+                else:
+                    watchlist_mod.remove_from_watchlist(movie_id)
+            results.append({**action, "ok": True})
+        except Exception as exc:
+            print(f"[CineMind] Chat action failed ({kind}): {exc}")
+            results.append({**action, "ok": False})
+    return results
+
+
+def _log_chat_turn(result, message, current_user, db) -> None:
+    """Best-effort product analytics; never breaks a chat request."""
+    try:
+        context = result.get("context") if isinstance(result, dict) else {}
+        context = context if isinstance(context, dict) else {}
+        fields = {
+            "intent": result.get("intent", "unknown") if isinstance(result, dict) else "unknown",
+            "message_len": len(message or ""),
+            "recommendation_count": len(result.get("recommendations") or [])
+            if isinstance(result, dict) else 0,
+            "has_source": bool(result.get("source_movie"))
+            if isinstance(result, dict) else False,
+            "language": context.get("language", "unknown"),
+            "slots": context.get("slots", {}),
+        }
+        if current_user is not None and db is not None:
+            user_data.log_event(db, current_user.id, "chat_turn", **fields)
+        else:
+            insights_mod.log_event("chat_turn", **fields)
+    except Exception as exc:
+        print(f"[CineMind] Chat analytics skipped: {exc}")
+
+
 @app.post("/chat")
-def chat(req: ChatRequest):
+def chat(
+    req: ChatRequest,
+    request: Request = None,
+    user: User | None = Depends(get_optional_user),
+    db: Session | None = Depends(get_optional_db),
+    _csrf: None = Depends(require_csrf),
+):
     """
     Chatbot endpoint. The chatbot:
       1. Extracts movie title + count from the message.
@@ -333,22 +589,78 @@ def chat(req: ChatRequest):
     if not message:
         raise HTTPException(status_code=400, detail="Field 'message' is required.")
 
+    current_user = _as_user(user)
+    if req.personalized and current_user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Sign in to use personalized chat.",
+        )
+
+    wait = _enforce_chat_rate_limit(_chat_rate_key(request, current_user))
+    if wait:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many chat requests. Please try again shortly.",
+            headers={"Retry-After": str(wait)},
+        )
+
+    context_token = None
+    if current_user is not None:
+        try:
+            context_token = set_user_context(
+                user_data.get_chat_context(db, current_user.id)
+            )
+        except SQLAlchemyError:
+            raise HTTPException(
+                status_code=503,
+                detail="Chat context is temporarily unavailable.",
+            )
+
     try:
-        result = chatbot_module.chat(message)
+        result = chatbot_module.chat(
+            message,
+            history=req.history,
+            exclude_titles=req.exclude_titles,
+            personalized=req.personalized,
+            last_recommendations=req.last_recommendations,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Chatbot error: {e}")
+    finally:
+        if context_token is not None:
+            reset_user_context(context_token)
+
+    _log_chat_turn(result, message, current_user, db)
+    action_results = _execute_chat_actions(
+        result.get("actions") if isinstance(result, dict) else None,
+        current_user,
+        db,
+    )
 
     # log the interaction if a movie was actually recommended
     src = result.get("source_movie")
     recs = result.get("recommendations", [])
-    if src and recs:
+    if current_user is not None:
+        if src and recs:
+            user_data.log_recommendation(
+                db, current_user.id, src.get("Title", "unknown"), recs,
+                kind="recommend",
+            )
+        else:
+            user_data.log_search(
+                db, current_user.id, message, kind="search"
+            )
+    elif src and recs:
         insights_mod.log_recommendation(
             src.get("Title", "unknown"), recs, kind="recommend"
         )
     else:
         insights_mod.log_search(message, kind="search")
 
-    return _clean(result)
+    payload = _clean(result)
+    if action_results and isinstance(payload, dict):
+        payload["action_results"] = _clean(action_results)
+    return payload
 
 
 # ------------------------------------------------------------------
@@ -356,33 +668,78 @@ def chat(req: ChatRequest):
 # ------------------------------------------------------------------
 
 @app.get("/watchlist")
-def get_watchlist():
+def get_watchlist(
+    user: User | None = Depends(get_optional_user),
+    db: Session | None = Depends(get_optional_db),
+):
     """All watchlist movies, enriched with live metadata."""
-    items = watchlist_mod.get_watchlist()
+    current_user = _as_user(user)
+    items = (
+        user_data.get_watchlist(db, current_user.id)
+        if current_user is not None
+        else watchlist_mod.get_watchlist()
+    )
     return {"results": _clean(items), "count": len(items)}
 
 
 @app.post("/watchlist/add")
-def watchlist_add(req: WatchlistAddRequest):
+def watchlist_add(
+    req: WatchlistAddRequest,
+    user: User | None = Depends(get_optional_user),
+    db: Session | None = Depends(get_optional_db),
+    _csrf: None = Depends(require_csrf),
+):
     """Add a movie to the watchlist. Duplicates are ignored (returns added=False)."""
+    current_user = _as_user(user)
     try:
-        entry = watchlist_mod.add_to_watchlist(req.movie_id)
+        if current_user is not None:
+            entry = user_data.add_to_watchlist(db, current_user.id, req.movie_id)
+        else:
+            entry = watchlist_mod.add_to_watchlist(req.movie_id)
     except LookupError:
         raise HTTPException(status_code=404, detail=f"movie_id '{req.movie_id}' not found.")
+    except SQLAlchemyError:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="Watchlist is temporarily unavailable.")
     return _clean(entry)
 
 
 @app.delete("/watchlist/remove/{movie_id}")
-def watchlist_remove(movie_id: str):
+def watchlist_remove(
+    movie_id: str,
+    user: User | None = Depends(get_optional_user),
+    db: Session | None = Depends(get_optional_db),
+    _csrf: None = Depends(require_csrf),
+):
     """Remove a movie from the watchlist."""
-    removed = watchlist_mod.remove_from_watchlist(movie_id)
+    current_user = _as_user(user)
+    if current_user is not None:
+        try:
+            removed = user_data.remove_from_watchlist(db, current_user.id, movie_id)
+        except SQLAlchemyError:
+            db.rollback()
+            raise HTTPException(
+                status_code=503, detail="Watchlist is temporarily unavailable."
+            )
+    else:
+        removed = watchlist_mod.remove_from_watchlist(movie_id)
     return {"removed": removed, "movie_id": movie_id, "in_watchlist": False}
 
 
 @app.get("/watchlist/check/{movie_id}")
-def watchlist_check(movie_id: str):
+def watchlist_check(
+    movie_id: str,
+    user: User | None = Depends(get_optional_user),
+    db: Session | None = Depends(get_optional_db),
+):
     """Is this movie already in the watchlist?"""
-    return {"movie_id": movie_id, "in_watchlist": watchlist_mod.is_in_watchlist(movie_id)}
+    current_user = _as_user(user)
+    present = (
+        user_data.is_in_watchlist(db, current_user.id, movie_id)
+        if current_user is not None
+        else watchlist_mod.is_in_watchlist(movie_id)
+    )
+    return {"movie_id": movie_id, "in_watchlist": present}
 
 
 # ------------------------------------------------------------------
@@ -390,37 +747,83 @@ def watchlist_check(movie_id: str):
 # ------------------------------------------------------------------
 
 @app.get("/preferences")
-def get_preferences():
+def get_preferences(
+    user: User | None = Depends(get_optional_user),
+    db: Session | None = Depends(get_optional_db),
+):
     """Current user preferences (likes, dislikes, genres, themes)."""
-    return _clean(prefs_mod.get_preferences())
+    current_user = _as_user(user)
+    prefs = (
+        user_data.get_preferences(db, current_user.id)
+        if current_user is not None
+        else prefs_mod.get_preferences()
+    )
+    return _clean(prefs)
 
 
 @app.post("/preferences/feedback")
-def preferences_feedback(req: FeedbackRequest):
+def preferences_feedback(
+    req: FeedbackRequest,
+    user: User | None = Depends(get_optional_user),
+    db: Session | None = Depends(get_optional_db),
+    _csrf: None = Depends(require_csrf),
+):
     """Record a like / dislike for a movie."""
     action = req.action.lower()
     if action not in prefs_mod.FEEDBACK_ACTIONS:
         raise HTTPException(status_code=400, detail=f"action must be one of {prefs_mod.FEEDBACK_ACTIONS}")
+
+    current_user = _as_user(user)
     try:
-        prefs = prefs_mod.add_feedback(req.movie_id, action)
+        if current_user is not None:
+            prefs = user_data.add_feedback(db, current_user.id, req.movie_id, action)
+        else:
+            prefs = prefs_mod.add_feedback(req.movie_id, action)
     except LookupError:
         raise HTTPException(status_code=404, detail=f"movie_id '{req.movie_id}' not found.")
+    except SQLAlchemyError:
+        db.rollback()
+        raise HTTPException(
+            status_code=503, detail="Preferences are temporarily unavailable."
+        )
 
     title = "unknown"
     row = engine.get_movie_details(req.movie_id)
     if row:
         title = row.get("Title", "unknown")
-    insights_mod.log_event(
-        "feedback", action=action, movie_id=str(req.movie_id), title=title
-    )
+    if current_user is not None:
+        user_data.log_event(
+            db, current_user.id, "feedback",
+            action=action, movie_id=str(req.movie_id), title=title,
+        )
+    else:
+        insights_mod.log_event(
+            "feedback", action=action, movie_id=str(req.movie_id), title=title
+        )
     return _clean({"ok": True, "action": action, "preferences": prefs})
 
 
 @app.post("/preferences/reset")
-def preferences_reset():
+def preferences_reset(
+    user: User | None = Depends(get_optional_user),
+    db: Session | None = Depends(get_optional_db),
+    _csrf: None = Depends(require_csrf),
+):
     """Clear all preferences and feedback."""
-    insights_mod.log_event("preferences", reset=True)
-    return _clean({"ok": True, "preferences": prefs_mod.clear_preferences()})
+    current_user = _as_user(user)
+    if current_user is not None:
+        try:
+            prefs = user_data.clear_preferences(db, current_user.id)
+        except SQLAlchemyError:
+            db.rollback()
+            raise HTTPException(
+                status_code=503, detail="Preferences are temporarily unavailable."
+            )
+        user_data.log_event(db, current_user.id, "preferences", reset=True)
+    else:
+        insights_mod.log_event("preferences", reset=True)
+        prefs = prefs_mod.clear_preferences()
+    return _clean({"ok": True, "preferences": prefs})
 
 
 # ------------------------------------------------------------------
@@ -428,9 +831,34 @@ def preferences_reset():
 # ------------------------------------------------------------------
 
 @app.get("/insights")
-def insights():
+def insights(
+    user: User | None = Depends(get_optional_user),
+    db: Session | None = Depends(get_optional_db),
+):
     """Aggregate stats built from the local activity log."""
-    return _clean(insights_mod.get_insights())
+    current_user = _as_user(user)
+    data = (
+        user_data.get_insights(db, current_user.id)
+        if current_user is not None
+        else insights_mod.get_insights()
+    )
+    return _clean(data)
+
+
+@app.get("/recently-viewed")
+def recently_viewed(
+    limit: int = Query(12, ge=1, le=50),
+    user: User | None = Depends(get_optional_user),
+    db: Session | None = Depends(get_optional_db),
+):
+    """Distinct movies the visitor opened, newest first (account- or guest-scoped)."""
+    current_user = _as_user(user)
+    items = (
+        user_data.get_recently_viewed(db, current_user.id, limit)
+        if current_user is not None
+        else insights_mod.get_recently_viewed(limit)
+    )
+    return {"results": _clean(items), "count": len(items)}
 
 
 # ------------------------------------------------------------------
@@ -485,7 +913,12 @@ def _pairwise_similarity(a: dict, b: dict):
 # ------------------------------------------------------------------
 
 @app.post("/what-if")
-def what_if(req: WhatIfRequest):
+def what_if(
+    req: WhatIfRequest,
+    user: User | None = Depends(get_optional_user),
+    db: Session | None = Depends(get_optional_db),
+    _csrf: None = Depends(require_csrf),
+):
     """Attribute-weighted re-ranking of the existing FAISS neighbourhood."""
     if not (1 <= req.n <= 20):
         raise HTTPException(status_code=400, detail="'n' must be between 1 and 20.")
@@ -517,7 +950,13 @@ def what_if(req: WhatIfRequest):
     if selected is None:
         raise HTTPException(status_code=404, detail=f"Movie '{movie_title}' not found.")
 
-    insights_mod.log_recommendation(movie_title, recommendations, kind="whatif")
+    current_user = _as_user(user)
+    if current_user is not None:
+        user_data.log_recommendation(
+            db, current_user.id, movie_title, recommendations, kind="whatif"
+        )
+    else:
+        insights_mod.log_recommendation(movie_title, recommendations, kind="whatif")
     return {
         "selected_movie": _clean(selected),
         "weights": {k: weights[k] for k in ("action", "romance", "emotion", "scifi", "comedy", "seriousness")},
@@ -530,14 +969,23 @@ def what_if(req: WhatIfRequest):
 # ------------------------------------------------------------------
 
 @app.post("/ai-discovery")
-def ai_discovery(req: AIDiscoveryRequest):
+def ai_discovery(
+    req: AIDiscoveryRequest,
+    user: User | None = Depends(get_optional_user),
+    db: Session | None = Depends(get_optional_db),
+    _csrf: None = Depends(require_csrf),
+):
     """Discover movies from a natural-language query (never invents titles)."""
     query = req.query.strip()
     if not query:
         raise HTTPException(status_code=400, detail="Field 'query' is required.")
     n = max(1, min(req.n, 24))
     results = engine.discover_movies(query, n)
-    insights_mod.log_search(query, kind="discovery")
+    current_user = _as_user(user)
+    if current_user is not None:
+        user_data.log_search(db, current_user.id, query, kind="discovery")
+    else:
+        insights_mod.log_search(query, kind="discovery")
     return {"query": query, "results": _clean(results)}
 
 

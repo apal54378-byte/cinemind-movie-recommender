@@ -1,12 +1,11 @@
 """
 ============================================================
-CineMind — Watchlist (local JSON storage)
+CineMind — Watchlist (shared guest / account storage)
 ============================================================
-Stores {movie_id, title, added_at} entries in
-data/watchlist.json. The full movie details (poster, genres…)
-are joined from the real dataset when the watchlist is read,
-so the file itself stays small and the source of truth for
-movie data is always models/movie_metadata.csv.
+Guest entries use the shared guest-state document after import
+(or the legacy JSON fallback). Signed-in entries are stored in
+the account's PostgreSQL rows. Full movie details are joined
+from the local metadata at read time.
 ============================================================
 """
 
@@ -19,8 +18,20 @@ WATCHLIST_DEFAULT = {"watchlist": []}
 
 def _load() -> list:
     data = load_json(WATCHLIST_FILE, WATCHLIST_DEFAULT)
-    entries = data.get("watchlist", [])
-    return entries if isinstance(entries, list) else []
+    entries = data.get("watchlist", []) if isinstance(data, dict) else []
+    if not isinstance(entries, list):
+        return []
+    results = []
+    seen = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        key = str(entry.get("movie_id") or "").strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        results.append(entry)
+    return results
 
 
 def _save(entries: list) -> None:
@@ -52,7 +63,7 @@ def add_to_watchlist(movie_id) -> dict:
         if not isinstance(entries, list):
             entries = []
         for existing in entries:
-            if str(existing.get("movie_id")) == movie_id_key:
+            if isinstance(existing, dict) and str(existing.get("movie_id")) == movie_id_key:
                 return {"watchlist": entries}, {**existing, "added": False}
         entry = {"movie_id": movie_id_key, "title": title, "added_at": now_iso()}
         entries.append(entry)
@@ -68,7 +79,10 @@ def remove_from_watchlist(movie_id) -> bool:
         entries = data.get("watchlist", []) if isinstance(data, dict) else []
         if not isinstance(entries, list):
             entries = []
-        remaining = [e for e in entries if str(e.get("movie_id")) != movie_id]
+        remaining = [
+            e for e in entries
+            if not isinstance(e, dict) or str(e.get("movie_id")) != movie_id
+        ]
         return {"watchlist": remaining}, len(remaining) != len(entries)
 
     return update_json(WATCHLIST_FILE, WATCHLIST_DEFAULT, remove)
@@ -84,6 +98,28 @@ def get_watchlist() -> list:
         if row:
             item.update(row)
         results.append(item)
+    return results
+
+
+def filter_entries(entries, genre=None, theme=None) -> list:
+    wanted_genre = str(genre or "").strip().lower()
+    wanted_theme = str(theme or "").strip().lower()
+    results = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if wanted_genre:
+            genres = {str(g).strip().lower() for g in engine.genre_list(entry.get("Genre"))}
+            if not any(wanted_genre in g or g in wanted_genre for g in genres if g):
+                continue
+        if wanted_theme:
+            themes = {
+                str(t).strip().lower()
+                for t in engine.themes_in_text(entry.get("Overview") or "")
+            }
+            if not any(wanted_theme in t or t in wanted_theme for t in themes if t):
+                continue
+        results.append(entry)
     return results
 
 

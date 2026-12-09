@@ -3,11 +3,17 @@
    ============================================================ */
 
 document.addEventListener('DOMContentLoaded', () => {
-  App.init();
+  Auth.init().then(user => {
+    if (user) Auth._enterApp('account');
+    else if (Auth.hasGuestSession()) Auth._enterApp('guest');
+    else Auth.showGateway();
+  }).catch(() => Auth.showGateway());
 });
 
-const App = {
+const App = window.App = {
   init() {
+    if (this._initialized) return;
+    this._initialized = true;
     this.searchInput   = document.getElementById('searchInput');
     this.searchBtn     = document.getElementById('searchBtn');
     this.chatToggleBtn = document.getElementById('chatToggleBtn');
@@ -44,6 +50,18 @@ const App = {
     this.chatMessages = document.getElementById('chatMessages');
     this.chatForm     = document.getElementById('chatForm');
     this.chatInput    = document.getElementById('chatInput');
+    this.chatPersonalizeToggle = document.getElementById('chatPersonalizeToggle');
+    this.chatHistory = [];
+    this.chatExcludeTitles = [];
+    this.chatLastRecommendations = [];
+    this.chatPersonalized = true;
+    try {
+      this.chatPersonalized = localStorage.getItem('cinemind.chatPersonalized') !== 'off';
+    } catch (e) {}
+    if (this.chatPersonalizeToggle) {
+      this.chatPersonalizeToggle.checked = this.chatPersonalized;
+      this.chatPersonalizeToggle.setAttribute('aria-checked', String(this.chatPersonalized));
+    }
     this.heroExploreBtn = document.getElementById('heroExploreBtn');
     this.heroAIBtn      = document.getElementById('heroAIBtn');
     // recommendation lab (RecLab)
@@ -86,9 +104,61 @@ const App = {
     this._reasonsCache = {};
 
     this._bindEvents();
+    this._applyAuthState();
     this._welcomeChat();
     this._loadStats();       // hero stat numbers come from /api
     this._loadHomeRows();   // fetch trending + top-rated on page load
+  },
+
+  _applyAuthState() {
+    const signedIn = !!(window.Auth && Auth.user);
+    const toggle = this.chatPersonalizeToggle;
+    if (!signedIn) {
+      this.chatPersonalized = false;
+      if (toggle) {
+        toggle.checked = false;
+        toggle.disabled = true;
+        toggle.setAttribute('aria-checked', 'false');
+        toggle.title = 'Sign in to personalize chat with your taste profile';
+      }
+      return;
+    }
+
+    let stored = true;
+    try {
+      stored = localStorage.getItem('cinemind.chatPersonalized') !== 'off';
+    } catch (e) {}
+    this.chatPersonalized = stored;
+    if (toggle) {
+      toggle.disabled = false;
+      toggle.checked = stored;
+      toggle.setAttribute('aria-checked', String(stored));
+      toggle.title = 'Use your likes and dislikes to rank chat results';
+    }
+  },
+
+  onAuthChanged(reason) {
+    this._applyAuthState();
+    if (reason === 'expired') {
+      this.chatHistory = [];
+      this.chatExcludeTitles = [];
+      return;
+    }
+    this._loadForYouRow();
+    this._loadRecentlyViewedRow();
+    if (reason === 'init') return;
+
+    this.chatHistory = [];
+    this.chatExcludeTitles = [];
+
+    if (this.recLabActive && ['watchlist', 'preferences', 'insights', 'history'].includes(this.recLabTab)) {
+      this.switchRecLabTab(this.recLabTab);
+    }
+    if (this.modalId && this.modal && !this.modal.classList.contains('hidden')) {
+      API.watchlistCheck(this.modalId)
+        .then(r => this._setWatchlistBtn(!!r.in_watchlist))
+        .catch(() => {});
+    }
   },
 
   _bindEvents() {
@@ -141,6 +211,9 @@ const App = {
     });
     // recommendation lab (RecLab) navigation + sub-tabs
     if (this.recLabNavBtn) this.recLabNavBtn.addEventListener('click', () => this.openRecLab());
+    document.querySelectorAll('[data-browse-catalogue], #browseCatalogueBtn').forEach(el => {
+      el.addEventListener('click', e => { e.preventDefault(); this.openBrowse(); });
+    });
     document.querySelectorAll('.reclab-tab').forEach(btn => {
       btn.addEventListener('click', () => this.switchRecLabTab(btn.dataset.tab));
     });
@@ -177,6 +250,15 @@ const App = {
     });
     this.chatBackdrop.addEventListener('click', () => this._toggleChat(false));
     this.chatCloseBtn.addEventListener('click', () => this._toggleChat(false));
+    if (this.chatPersonalizeToggle) {
+      this.chatPersonalizeToggle.addEventListener('change', () => {
+        this.chatPersonalized = this.chatPersonalizeToggle.checked;
+        this.chatPersonalizeToggle.setAttribute('aria-checked', String(this.chatPersonalized));
+        try {
+          localStorage.setItem('cinemind.chatPersonalized', this.chatPersonalized ? 'on' : 'off');
+        } catch (e) {}
+      });
+    }
     // quick reply chips
     document.querySelectorAll('.quick-reply').forEach(chip => {
       chip.addEventListener('click', () => {
@@ -188,6 +270,27 @@ const App = {
       e.preventDefault();
       this.sendChat();
     });
+    if (this.chatInput) {
+      this.chatInput.addEventListener('focus', () => {
+        setTimeout(() => {
+          if (this.chatMessages) this.chatMessages.scrollTop = this.chatMessages.scrollHeight;
+        }, 180);
+      });
+    }
+    if (window.visualViewport && this.chatPanel) {
+      const inner = this.chatPanel.querySelector('.chat-panel-inner');
+      const syncViewport = () => {
+        if (!inner) return;
+        if (!this.chatPanel.classList.contains('open') || window.innerWidth > 600) {
+          inner.style.height = '';
+          return;
+        }
+        inner.style.height = `${Math.round(window.visualViewport.height)}px`;
+        if (this.chatMessages) this.chatMessages.scrollTop = this.chatMessages.scrollHeight;
+      };
+      window.visualViewport.addEventListener('resize', syncViewport, { passive: true });
+      this._syncChatViewport = syncViewport;
+    }
     document.body.addEventListener('click', e => {
       // Why Recommended toggle (inside rec cards)
       const why = e.target.closest('.rec-why-toggle');
@@ -241,7 +344,7 @@ const App = {
     [
       'brandHeroSection', 'carouselSection', 'trendingSection', 'topRatedSection',
       'newReleasesSection', 'gemsSection', 'worldSection', 'favoritesSection',
-      'forYouSection', 'genreRowsContainer',
+      'forYouSection', 'recentlyViewedSection', 'genreRowsContainer',
     ].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.classList.toggle('hidden', !show);
@@ -382,7 +485,7 @@ const App = {
     this._showLoading('Finding recommendations for "' + title + '"…');
     this._hideSections();
     try {
-      const data = await API.recommend(title, 8);
+      const data = await API.recommend(title, 8, !!Auth.user);
       this._hideLoading();
       this._renderSelected(data.selected_movie);
       this._renderRecommendations(data.recommendations);
@@ -526,6 +629,7 @@ const App = {
       const movie = await API.movieDetails(movieId);
       this._hideLoading();
       this._renderModal(movie, extra);
+      this._loadRecentlyViewedRow();
     } catch (err) {
       this._hideLoading();
       this._showError(err.message);
@@ -615,12 +719,10 @@ const App = {
         await API.watchlistRemove(this.modalId);
         Notifications.show('Removed from watchlist.', 'success');
         this._setWatchlistBtn(false);
-        this._updateDockAfterDataChange();
       } else {
         const r = await API.watchlistAdd(this.modalId);
         Notifications.show(r.added ? 'Added to watchlist.' : 'Already in your watchlist.', 'success');
         this._setWatchlistBtn(true);
-        this._updateDockAfterDataChange();
       }
     } catch (err) {
       this._showError(err.message);
@@ -642,8 +744,6 @@ const App = {
       this._showError(err.message);
     }
   },
-
-  _updateDockAfterDataChange() {},
 
   // ---------- Compare ----------
   addToCompare(id, title) {
@@ -672,6 +772,7 @@ const App = {
     if (!this.compareDock) return;
     const showing = this.compareList.length > 0;
     this.compareDock.classList.toggle('hidden', !showing);
+    document.body.classList.toggle('has-compare-dock', showing);
     this.compareChips.innerHTML = this.compareList.map(c =>
       `<span class="compare-chip">${Utils.esc(c.title)}
          <button class="compare-chip-x" data-compare-remove="${Utils.esc(c.id)}" aria-label="Remove">&times;</button>
@@ -753,6 +854,378 @@ const App = {
     this.featureModalTitle.textContent = title;
     this.featureModalBody.innerHTML = '';
     this.featureModal.classList.remove('hidden');
+  },
+
+  // Paginated catalogue browser: sort, then append batches with "Load more".
+  openBrowse() {
+    this._openFeature('Browse catalogue');
+    const body = this.featureModalBody;
+    this.browseState = { offset: 0, limit: 24, sort: 'popularity', total: 0, loading: false };
+    body.innerHTML = `
+      <section class="browse-screen">
+        <div class="browse-controls">
+          <label class="browse-sort-label">Sort by
+            <select id="browseSort">
+              <option value="popularity">Popularity</option>
+              <option value="rating">Rating</option>
+              <option value="newest">Newest</option>
+              <option value="favorites">Most voted</option>
+              <option value="gems">Hidden gems</option>
+              <option value="title">Title A–Z</option>
+            </select>
+          </label>
+          <span class="browse-status" id="browseCount"></span>
+        </div>
+        <div class="browse-grid" id="browseGrid"></div>
+        <div class="browse-foot">
+          <button type="button" class="btn btn-primary" id="browseMore">Load more</button>
+        </div>
+      </section>`;
+    const sort = document.getElementById('browseSort');
+    if (sort) sort.addEventListener('change', () => {
+      this.browseState.sort = sort.value;
+      this.browseState.offset = 0;
+      this._loadBrowse(true);
+    });
+    const more = document.getElementById('browseMore');
+    if (more) more.addEventListener('click', () => this._loadBrowse(false));
+    this._loadBrowse(true);
+  },
+
+  async _loadBrowse(reset) {
+    const state = this.browseState;
+    const grid = document.getElementById('browseGrid');
+    const more = document.getElementById('browseMore');
+    const count = document.getElementById('browseCount');
+    if (!state || !grid || state.loading) return;
+    state.loading = true;
+    if (more) { more.disabled = true; more.textContent = 'Loading…'; }
+    try {
+      if (reset) state.offset = 0;
+      const res = await API.movies(state.limit, state.sort, { offset: state.offset });
+      const movies = res.results || [];
+      state.total = Number(res.total) || (state.offset + movies.length);
+      if (reset) grid.innerHTML = '';
+      grid.insertAdjacentHTML('beforeend', movies.map(m => {
+        const poster = Utils.poster(m.Poster_Url) || Utils.placeholder(m.Title);
+        const ph = Utils.placeholder(m.Title).replace(/'/g, "\\'");
+        return `
+          <div class="browse-card" data-movie-id="${Utils.esc(m.movie_id)}">
+            <div class="poster-wrap"><img src="${poster}" alt="${Utils.esc(m.Title)}" onerror="this.src='${ph}'" /></div>
+            <div class="row-card-body">
+              <div class="row-card-title">${Utils.esc(m.Title)}</div>
+              <div class="row-card-meta"><span class="star">★</span> ${Utils.rating(m.Vote_Average)}<span>·</span><span>${Utils.year(m.Release_Date)}</span></div>
+            </div>
+          </div>`;
+      }).join(''));
+      state.offset += movies.length;
+      if (count) count.textContent = `${state.offset.toLocaleString()} of ${state.total.toLocaleString()} films`;
+      if (more) {
+        more.classList.toggle('hidden', !res.has_more || movies.length === 0);
+        more.textContent = 'Load more';
+        more.disabled = false;
+      }
+      if (reset && this.featureModalBody) this.featureModalBody.scrollTop = 0;
+    } catch (err) {
+      Notifications.show(err.message || 'The catalogue could not be loaded.', 'error');
+      if (more) { more.textContent = 'Try again'; more.disabled = false; }
+    } finally {
+      state.loading = false;
+    }
+  },
+
+  async openProfile(edit = false) {
+    if (!Auth.user) {
+      Auth.open('login');
+      return;
+    }
+    this._openFeature(edit ? 'Edit profile' : 'Your profile');
+    const body = this.featureModalBody;
+    body.innerHTML = '<div class="feature-loading"><div class="spinner"></div> Loading your profile…</div>';
+    try {
+      const profile = await API.profile();
+      this.profileData = profile;
+      this._renderProfile(profile, edit);
+    } catch (err) {
+      body.innerHTML = `<div class="error-box">${Utils.esc(err.message || 'Profile could not be loaded.')}</div>`;
+    }
+  },
+
+  _renderProfile(profile, edit = false) {
+    const body = this.featureModalBody;
+    const avatarMap = { film: '🎬', star: '⭐', moon: '🌙', comet: '☄️', heart: '💜', popcorn: '🍿' };
+    const avatarKey = profile.avatar_key || 'film';
+    const avatar = avatarMap[avatarKey] || avatarMap.film;
+    const date = value => value ? Utils.esc(new Date(value).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })) : 'Not available';
+    const taste = profile.taste_summary || {};
+    const genreItems = Array.isArray(taste.genres) ? taste.genres : [];
+    const favoriteGenres = genreItems.map(item => item.name).filter(Boolean);
+    const likedMovies = Array.isArray(taste.most_liked_movies) ? taste.most_liked_movies : [];
+    const dislikedMovies = Array.isArray(taste.disliked_movies) ? taste.disliked_movies : [];
+    const avoidedGenres = Array.isArray(taste.avoided_genres) ? taste.avoided_genres : [];
+    const watchlistGenres = Array.isArray(taste.watchlist_genres) ? taste.watchlist_genres : [];
+    const recent = profile.recent_recommendations || [];
+
+    if (edit) {
+      body.innerHTML = `
+        <section class="profile-edit-screen">
+          <button class="profile-back-link" type="button" data-profile-cancel>← Back to profile</button>
+          <div class="profile-edit-heading"><span class="modal-kicker">ACCOUNT DETAILS</span><h3>Edit your profile</h3><p>Personalize how your CineMind account appears.</p></div>
+          <form id="profileEditForm" class="profile-edit-form">
+            <fieldset class="profile-avatar-picker"><legend>Choose an avatar</legend><div class="profile-avatar-options">
+              ${Object.entries(avatarMap).map(([key, icon]) => `<button type="button" class="profile-avatar-option ${key === avatarKey ? 'selected' : ''}" data-profile-avatar="${key}" aria-label="Choose ${key} avatar" aria-pressed="${key === avatarKey}">${icon}</button>`).join('')}
+            </div><input type="hidden" name="avatar_key" value="${Utils.esc(avatarKey)}" /></fieldset>
+            <div class="profile-form-grid">
+              <label class="auth-field"><span>Full name</span><input name="full_name" maxlength="120" value="${Utils.esc(profile.full_name || '')}" placeholder="Your name" /></label>
+              <label class="auth-field"><span>Username</span><input name="username" minlength="3" maxlength="50" required value="${Utils.esc(profile.username || '')}" /></label>
+            </div>
+            <label class="auth-field"><span>Short bio</span><textarea name="bio" maxlength="500" rows="4" placeholder="A little about your movie taste…">${Utils.esc(profile.bio || '')}</textarea><small>Up to 500 characters.</small></label>
+            <label class="auth-field profile-email-readonly"><span>Email address</span><input value="${Utils.esc(profile.email || '')}" readonly /><small>Email changes require verification and are not enabled yet.</small></label>
+            <div class="profile-edit-actions"><button class="btn btn-ghost" type="button" data-profile-cancel>Cancel</button><button class="btn btn-primary" type="submit">Save profile</button></div>
+          </form>
+        </section>`;
+      body.querySelectorAll('[data-profile-cancel]').forEach(button => button.addEventListener('click', () => this._renderProfile(profile, false)));
+      const form = body.querySelector('#profileEditForm');
+      body.querySelectorAll('[data-profile-avatar]').forEach(button => button.addEventListener('click', () => {
+        body.querySelectorAll('[data-profile-avatar]').forEach(option => {
+          const selected = option === button;
+          option.classList.toggle('selected', selected);
+          option.setAttribute('aria-pressed', String(selected));
+        });
+        form.elements.avatar_key.value = button.dataset.profileAvatar;
+      }));
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        const submit = form.querySelector('[type="submit"]');
+        submit.disabled = true;
+        const payload = Object.fromEntries(new FormData(form).entries());
+        try {
+          const updated = await API.profileUpdate(payload);
+          this.profileData = updated;
+          Auth.user = { ...Auth.user, username: updated.username, full_name: updated.full_name, avatar_key: updated.avatar_key };
+          Auth._render();
+          Notifications.show('Profile updated.', 'success');
+          this._renderProfile(updated, false);
+        } catch (err) {
+          Notifications.show(err.message || 'Profile could not be updated.', 'error');
+          submit.disabled = false;
+        }
+      });
+      return;
+    }
+
+    body.innerHTML = `
+      <section class="profile-dashboard">
+        <header class="profile-hero">
+          <div class="profile-avatar-large" aria-hidden="true">${avatar}</div>
+          <div class="profile-hero-copy"><span class="modal-kicker">CINEMIND PROFILE · ${Utils.esc(profile.account_type || 'Registered')}</span>
+            <h3>${Utils.esc(profile.full_name || profile.username)}</h3><p>@${Utils.esc(profile.username)}</p>
+          </div>
+          <button class="btn btn-ghost profile-edit-button" type="button" data-profile-edit>Edit profile</button>
+        </header>
+        <div class="profile-stat-grid">
+          <div class="profile-stat-card"><strong>${Number(profile.total_liked) || 0}</strong><span>Liked</span></div>
+          <div class="profile-stat-card"><strong>${Number(profile.total_disliked) || 0}</strong><span>Disliked</span></div>
+          <div class="profile-stat-card"><strong>${Number(profile.total_watchlist) || 0}</strong><span>Watchlist</span></div>
+        </div>
+        <div class="profile-content-grid">
+          <section class="profile-panel"><span class="profile-panel-label">MOVIE TASTE</span><h4>Your favorite genres</h4>
+            ${genreItems.length ? `<div class="profile-genre-distribution">${genreItems.map(item => {
+              const share = Math.max(0, Math.min(100, Number(item.share) || 0));
+              return `<div class="profile-genre-row"><div><span>${Utils.esc(item.name || '')}</span><small>${Number(item.count) || 0} liked ${Number(item.count) === 1 ? 'movie' : 'movies'} · ${share}%</small></div><span class="profile-genre-track"><i style="width:${share}%"></i></span></div>`;
+            }).join('')}</div>` : '<p class="profile-empty">Like a few movies and your favorite genres will appear here.</p>'}
+            <p class="profile-taste-copy">${Utils.esc(taste.summary || 'Your taste summary will grow as you rate movies.')}</p>
+          </section>
+          <section class="profile-panel"><span class="profile-panel-label">ACCOUNT</span><h4>Personal information</h4>
+            <dl class="profile-details"><div><dt>Email</dt><dd>${Utils.esc(profile.email || '')} ${profile.email_verified ? '<span class="profile-verify-badge is-verified">Verified</span>' : '<span class="profile-verify-badge">Not verified</span>'}</dd></div><div><dt>Member since</dt><dd>${date(profile.created_at)}</dd></div><div><dt>Last login</dt><dd>${date(profile.last_login_at)}</dd></div></dl>
+            ${profile.email_verified ? '' : '<button type="button" class="btn btn-ghost profile-verify-button" data-resend-verify>Resend verification email</button>'}
+            ${profile.bio ? `<p class="profile-bio">${Utils.esc(profile.bio)}</p>` : ''}
+          </section>
+        </div>
+        <div class="profile-content-grid profile-taste-movies-grid">
+          <section class="profile-panel"><span class="profile-panel-label">YOUR LIKES</span><h4>Movies shaping your taste</h4>
+            ${likedMovies.length ? `<ul class="profile-taste-movie-list">${likedMovies.map(movie => `<li><strong>${Utils.esc(movie.title || 'Untitled')}</strong><span>${Utils.esc((movie.genres || []).join(' · ') || 'Genre unavailable')}</span></li>`).join('')}</ul>` : '<p class="profile-empty">Liked movies will appear here when you rate them.</p>'}
+          </section>
+          <section class="profile-panel"><span class="profile-panel-label">YOUR DISLIKES</span><h4>Movies and genres to avoid</h4>
+            ${dislikedMovies.length ? `<ul class="profile-taste-movie-list is-avoided">${dislikedMovies.map(movie => `<li><strong>${Utils.esc(movie.title || 'Untitled')}</strong><span>${Utils.esc((movie.genres || []).join(' · ') || 'Genre unavailable')}</span></li>`).join('')}</ul>` : '<p class="profile-empty">Disliked movies will be excluded from personalized recommendations.</p>'}
+            ${avoidedGenres.length ? `<div class="profile-signal-list">${avoidedGenres.map(item => `<span class="profile-signal-chip">${Utils.esc(item.name || '')}<b>${Number(item.count) || 0}</b></span>`).join('')}</div>` : ''}
+          </section>
+        </div>
+        <section class="profile-panel"><span class="profile-panel-label">SAVED FOR LATER</span><h4>Watchlist interests</h4>
+          ${watchlistGenres.length ? `<div class="profile-genre-list">${watchlistGenres.map(item => `<span class="profile-signal-chip">${Utils.esc(item.name || '')}<b>${Number(item.count) || 0}</b></span>`).join('')}</div>` : '<p class="profile-empty">Add movies to your watchlist to see those interests here.</p>'}
+          <p class="profile-taste-copy">Watchlist interests guide recommendations more lightly than movies you explicitly like.</p>
+        </section>
+        <section class="profile-panel profile-recent-panel"><span class="profile-panel-label">PERSONAL RECOMMENDATION INSIGHTS</span><h4>Recently recommended</h4>
+          ${recent.length ? `<div class="profile-recent-list">${recent.slice(0, 8).map((title, index) => `<span><i>${String(index + 1).padStart(2, '0')}</i>${Utils.esc(title)}</span>`).join('')}</div>` : '<p class="profile-empty">Your recommendations will show up here after you explore a few movies.</p>'}
+        </section>
+      </section>`;
+    const editButton = body.querySelector('[data-profile-edit]');
+    if (editButton) editButton.addEventListener('click', () => this._renderProfile(profile, true));
+    const resendButton = body.querySelector('[data-resend-verify]');
+    if (resendButton) resendButton.addEventListener('click', async () => {
+      resendButton.disabled = true;
+      try {
+        const res = await API.resendVerification();
+        if (res && res.already_verified) {
+          Notifications.show('Your email is already verified.', 'success');
+          this.openProfile(false);
+          return;
+        }
+        Notifications.show(
+          res && res.sent
+            ? 'Verification email sent.'
+            : 'Email delivery is not configured; the verification link is in the server log.',
+          'success'
+        );
+        resendButton.textContent = 'Verification email requested';
+      } catch (err) {
+        Notifications.show(err.message || 'Verification email could not be sent.', 'error');
+        resendButton.disabled = false;
+      }
+    });
+  },
+
+  async openAccountSettings(tab = 'account') {
+    if (!Auth.user) {
+      Auth.open('login');
+      return;
+    }
+    this._openFeature('Account settings');
+    const body = this.featureModalBody;
+    body.innerHTML = '<div class="feature-loading"><div class="spinner"></div> Loading account security…</div>';
+    try {
+      const data = await API.sessions();
+      this._renderAccountSettings(data.sessions || [], tab, !!data.truncated);
+    } catch (err) {
+      body.innerHTML = `<div class="error-box">${Utils.esc(err.message || 'Account settings could not be loaded.')}</div>`;
+    }
+  },
+
+  _renderAccountSettings(sessions, tab = 'account', truncated = false) {
+    const body = this.featureModalBody;
+    const user = Auth.user || {};
+    const date = value => value ? Utils.esc(new Date(value).toLocaleString()) : 'Not available';
+    const sessionRows = sessions.length ? sessions.map(session => `
+      <div class="security-session-row">
+        <span class="security-session-icon" aria-hidden="true">${session.is_current ? '●' : '◌'}</span>
+        <div class="security-session-copy"><strong>${session.is_current ? 'This device · Current session' : 'Signed-in session'}</strong><span>${Utils.esc(session.device || 'Browser session')}</span><small>Started ${date(session.created_at)} · Expires ${date(session.expires_at)}</small></div>
+      </div>`).join('') : '<p class="profile-empty">No active sessions found.</p>';
+    const selected = key => key === tab ? ' active' : '';
+
+    body.innerHTML = `
+      <section class="account-settings-screen">
+        <header class="settings-page-heading"><span class="modal-kicker">ACCOUNT & SECURITY</span><h3>Account settings</h3><p>Manage your account details, password, and signed-in devices.</p></header>
+        <div class="settings-tabs" role="tablist" aria-label="Account settings sections">
+          <button type="button" role="tab" aria-selected="${tab === 'account'}" class="settings-tab${selected('account')}" data-settings-tab="account">Account</button>
+          <button type="button" role="tab" aria-selected="${tab === 'security'}" class="settings-tab${selected('security')}" data-settings-tab="security">Security</button>
+        </div>
+        ${tab === 'account' ? `
+          <section class="settings-panel">
+            <span class="profile-panel-label">ACCOUNT INFORMATION</span><h4>Registered account</h4>
+            <dl class="profile-details"><div><dt>Username</dt><dd>${Utils.esc(user.username || '')}</dd></div><div><dt>Email</dt><dd>${Utils.esc(user.email || '')} ${user.email_verified ? '<span class="profile-verify-badge is-verified">Verified</span>' : '<span class="profile-verify-badge">Not verified</span>'}</dd></div><div><dt>Created</dt><dd>${date(user.created_at)}</dd></div></dl>
+            <p class="settings-muted">${user.email_verified ? 'Your email address is verified.' : 'Verify your email from the link we sent. You can resend it from your profile page.'} Email changes require verification and are currently read-only.</p>
+            <button type="button" class="btn btn-ghost" data-settings-edit-profile>Edit profile details</button>
+          </section>` : `
+          <div class="security-settings-stack">
+            <section class="settings-panel">
+              <span class="profile-panel-label">PASSWORD</span><h4>Change password</h4>
+              <p class="settings-muted">Confirm your current password. The new password must be 8–128 characters and include a letter and a number. Other sessions will be signed out.</p>
+              <form id="changePasswordForm" class="security-form" autocomplete="on">
+                <label class="auth-field"><span>Current password</span><input type="password" name="current_password" autocomplete="current-password" maxlength="128" required /></label>
+                <div class="profile-form-grid">
+                  <label class="auth-field"><span>New password</span><input type="password" name="new_password" autocomplete="new-password" minlength="8" maxlength="128" required /></label>
+                  <label class="auth-field"><span>Confirm new password</span><input type="password" name="confirm_password" autocomplete="new-password" minlength="8" maxlength="128" required /></label>
+                </div>
+                <button class="btn btn-primary" type="submit">Update password</button>
+              </form>
+            </section>
+            <section class="settings-panel">
+              <span class="profile-panel-label">ACTIVE SESSIONS</span><h4>Signed-in devices</h4>
+              <div class="security-session-list">${sessionRows}</div>
+              ${truncated ? '<p class="settings-muted">Showing the 50 most recent sessions.</p>' : ''}
+              <button type="button" id="logoutAllSessionsBtn" class="btn btn-ghost settings-revoke-button">Sign out all devices</button>
+            </section>
+            <section class="settings-panel settings-danger-panel">
+              <span class="profile-panel-label">DANGER ZONE</span><h4>Delete account</h4>
+              <p class="settings-muted">This permanently removes your account, watchlist, ratings, activity history, and sessions from the active CineMind database. Shared guest data and movie assets are not changed.</p>
+              <form id="deleteAccountForm" class="security-form" autocomplete="off">
+                <label class="auth-field"><span>Current password</span><input type="password" name="current_password" autocomplete="current-password" maxlength="128" required /></label>
+                <label class="auth-field"><span>Type DELETE MY ACCOUNT to confirm</span><input type="text" name="confirmation" maxlength="32" autocomplete="off" required /></label>
+                <button class="btn settings-danger-button" type="submit">Delete my account</button>
+              </form>
+            </section>
+          </div>`}
+      </section>`;
+
+    body.querySelectorAll('[data-settings-tab]').forEach(button => button.addEventListener('click', () => {
+      this._renderAccountSettings(sessions, button.dataset.settingsTab, truncated);
+    }));
+    const editProfile = body.querySelector('[data-settings-edit-profile]');
+    if (editProfile) editProfile.addEventListener('click', () => this.openProfile(true));
+
+    const passwordForm = body.querySelector('#changePasswordForm');
+    if (passwordForm) passwordForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      const values = Object.fromEntries(new FormData(passwordForm).entries());
+      const submit = passwordForm.querySelector('[type="submit"]');
+      submit.disabled = true;
+      let result;
+      try {
+        result = await API.changePassword(values.current_password, values.new_password, values.confirm_password);
+      } catch (err) {
+        Notifications.show(err.message || 'Password could not be changed.', 'error');
+        submit.disabled = false;
+        return;
+      }
+      Auth.csrfToken = result.csrf_token;
+      Notifications.show('Password changed. Other sessions have been signed out.', 'success');
+      try {
+        const updated = await API.sessions();
+        this._renderAccountSettings(updated.sessions || [], 'security', !!updated.truncated);
+      } catch (err) {
+        this._renderAccountSettings([], 'security');
+        Notifications.show('Password changed, but session details could not be refreshed.', 'info');
+      }
+    });
+
+    const logoutAll = body.querySelector('#logoutAllSessionsBtn');
+    if (logoutAll) logoutAll.addEventListener('click', async () => {
+      if (!window.confirm('Sign out of CineMind on every device, including this one?')) return;
+      logoutAll.disabled = true;
+      try {
+        await API.logoutAll();
+        Auth._clear();
+        try { sessionStorage.removeItem(Auth._guestKey); } catch (_) {}
+        Auth.showGateway();
+        this._closeFeature();
+      } catch (err) {
+        Notifications.show(err.message || 'Sessions could not be revoked.', 'error');
+        logoutAll.disabled = false;
+      }
+    });
+
+    const deleteForm = body.querySelector('#deleteAccountForm');
+    if (deleteForm) deleteForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      const values = Object.fromEntries(new FormData(deleteForm).entries());
+      if (values.confirmation !== 'DELETE MY ACCOUNT') {
+        Notifications.show('Type DELETE MY ACCOUNT exactly to confirm.', 'error');
+        return;
+      }
+      if (!window.confirm('This permanently deletes your CineMind account and its personal data. Continue?')) return;
+      const submit = deleteForm.querySelector('[type="submit"]');
+      submit.disabled = true;
+      try {
+        await API.deleteAccount(values.current_password, values.confirmation);
+        Auth._clear();
+        try { sessionStorage.removeItem(Auth._guestKey); } catch (_) {}
+        Auth.showGateway();
+        this._closeFeature();
+      } catch (err) {
+        Notifications.show(err.message || 'Account could not be deleted.', 'error');
+        submit.disabled = false;
+      }
+    });
   },
 
   _closeFeature() {
@@ -1099,28 +1572,41 @@ const App = {
   },
 
   // ---------- Chatbot ----------
+  _mascot(type, detail) {
+    try {
+      document.dispatchEvent(new CustomEvent('cinemind:mascot', {
+        detail: Object.assign({ type }, detail || {}),
+      }));
+    } catch (_) {}
+  },
+
   _toggleChat(open) {
     if (open) {
       this.chatPanel.classList.add('open');
       this.chatLauncher.classList.add('open');
-      setTimeout(() => this.chatInput.focus(), 300);
+      this.chatLauncher.setAttribute('aria-expanded', 'true');
+      if (this._syncChatViewport) this._syncChatViewport();
+      setTimeout(() => this.chatInput.focus(), 280);
     } else {
       this.chatPanel.classList.remove('open');
       this.chatLauncher.classList.remove('open');
+      this.chatLauncher.setAttribute('aria-expanded', 'false');
+      if (this._syncChatViewport) this._syncChatViewport();
     }
+    this._mascot(open ? 'chat-open' : 'chat-close');
   },
 
   _welcomeChat() {
     this._addChatMessage('bot',
-      "Hi! I'm CineMind 🎬 Ask me things like " +
-      "'Suggest 5 movies like Interstellar' and I'll use the local " +
-      "recommendation engine to find similar films."
+      "Hi! I'm CineMind 🎬 Ask for a mood, genre, or a movie you like — " +
+      "'Suggest something funny', 'Aaj kuch thriller batao', or " +
+      "'5 movies like Interstellar'. Then try 'more action' or 'another one'."
     );
   },
 
-  _addChatMessage(role, text) {
+  _addChatMessage(role, text, kind = '') {
     const el = document.createElement('div');
-    el.className = 'msg ' + role;
+    el.className = 'msg ' + role + (kind ? ' ' + kind : '');
     el.textContent = text;
     this.chatMessages.appendChild(el);
     this.chatMessages.scrollTop = this.chatMessages.scrollHeight;
@@ -1136,6 +1622,26 @@ const App = {
     return el;
   },
 
+  _renderChatSuggestions(items) {
+    const wrap = document.getElementById('chatSuggestions');
+    if (!wrap || !Array.isArray(items) || !items.length) return;
+    wrap.innerHTML = '';
+    items.slice(0, 6).forEach(text => {
+      const value = String(text || '').trim();
+      if (!value) return;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'quick-reply';
+      btn.textContent = value;
+      btn.dataset.msg = value;
+      btn.addEventListener('click', () => {
+        this.chatInput.value = value;
+        this.sendChat();
+      });
+      wrap.appendChild(btn);
+    });
+  },
+
   _addChatMovies(movies) {
     if (!movies || movies.length === 0) return;
     const wrap = document.createElement('div');
@@ -1143,16 +1649,65 @@ const App = {
     movies.forEach(m => {
       const poster = Utils.poster(m.Poster_Url) || Utils.placeholder(m.Title);
       const ph = Utils.placeholder(m.Title).replace(/'/g, "\\'");
+      if (m.Reasons) this._reasonsCache[m.movie_id] = m.Reasons;
       const card = document.createElement('div');
       card.className = 'chat-movie';
       card.dataset.movieId = m.movie_id;
+      card.setAttribute('role', 'button');
+      card.setAttribute('tabindex', '0');
+      card.setAttribute('aria-label', `Open details for ${m.Title || 'this movie'}`);
       card.innerHTML =
         `<img src="${poster}" alt="${Utils.esc(m.Title)}" onerror="this.src='${ph}'" />` +
         `<div class="cm-title">${Utils.esc(m.Title)}</div>`;
+      card.addEventListener('keydown', e => {
+        if (e.target !== card) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          this.openMovieDetails(m.movie_id, { reasons: this._reasonsCache[m.movie_id] });
+        }
+      });
+      if (m.Reasons && Array.isArray(m.Reasons.reasons) && m.Reasons.reasons.length) {
+        const why = document.createElement('span');
+        why.className = 'cm-why';
+        why.textContent = m.Reasons.reasons[0];
+        card.appendChild(why);
+      }
+      if (m.Reasons && Array.isArray(m.Reasons.reasons) && m.Reasons.reasons.length) {
+        const whyBtn = document.createElement('button');
+        whyBtn.type = 'button';
+        whyBtn.className = 'cm-why-btn';
+        whyBtn.dataset.chatWhy = String(m.movie_id);
+        whyBtn.textContent = 'Why this?';
+        whyBtn.setAttribute('aria-label', `Why ${m.Title || 'this movie'} was recommended`);
+        whyBtn.addEventListener('click', e => {
+          e.stopPropagation();
+          this._showChatWhy(m);
+        });
+        card.appendChild(whyBtn);
+      }
       wrap.appendChild(card);
     });
     this.chatMessages.appendChild(wrap);
     this.chatMessages.scrollTop = this.chatMessages.scrollHeight;
+  },
+
+  _showChatWhy(movie) {
+    const reasons = movie && movie.Reasons && Array.isArray(movie.Reasons.reasons)
+      ? movie.Reasons.reasons.slice(0, 3)
+      : [];
+    const title = movie && movie.Title ? movie.Title : 'this movie';
+    const text = reasons.length
+      ? `Why ${title}: ${reasons.join(' ')}`
+      : `I picked ${title} from the local catalogue for this request.`;
+    this._addChatMessage('bot', text, 'insight explain');
+  },
+
+  _chatInsightKind(text) {
+    const value = String(text || '').toLowerCase();
+    if (value.includes('movie taste') || value.includes('taste profile') || value.includes('पसंद')) return 'insight taste';
+    if (value.includes('watchlist') || value.includes('वॉचलिस्ट')) return 'insight watchlist';
+    if (value.startsWith('why ') || value.startsWith("here's why") || value.includes('kyun fit') || value.includes('क्यों उपयुक्त')) return 'insight explain';
+    return '';
   },
 
   async sendChat() {
@@ -1160,17 +1715,44 @@ const App = {
     if (!msg) return;
     this.chatInput.value = '';
     this._addChatMessage('user', msg);
+    this._mascot('chat-send');
     const typing = this._addTyping();
+    const personalized = (window.Auth && Auth.user) ? this.chatPersonalized : false;
     try {
-      const data = await API.chat(msg);
+      const data = await API.chat(
+        msg,
+        this.chatHistory,
+        this.chatExcludeTitles,
+        personalized,
+        this.chatLastRecommendations
+      );
       typing.remove();
-      this._addChatMessage('bot', data.reply || '(no reply)');
+      this._mascot('chat-reply', { count: (data.recommendations || []).length });
+      this.chatHistory.push(msg);
+      this.chatHistory = this.chatHistory.slice(-5);
+      this._addChatMessage('bot', data.reply || '(no reply)', this._chatInsightKind(data.reply));
+      if (data.suggestions && data.suggestions.length) {
+        this._renderChatSuggestions(data.suggestions);
+      }
       if (data.recommendations && data.recommendations.length > 0) {
+        // Accumulate titles across turns so the bot never re-suggests a
+        // movie it already showed; keep the 20 most recent exclusions.
+        this.chatExcludeTitles = [...new Set([
+          ...this.chatExcludeTitles,
+          ...data.recommendations.map(m => m.Title).filter(Boolean),
+        ])].slice(-20);
+        // Keep small references so follow-ups like "isko like karo"
+        // can resolve the last shown movie without server state.
+        this.chatLastRecommendations = data.recommendations
+          .slice(0, 10)
+          .map(m => ({ movie_id: m.movie_id, title: m.Title }))
+          .filter(item => item.movie_id !== undefined || item.title);
         this._addChatMessage('bot', 'Here are the movies I found:');
         this._addChatMovies(data.recommendations);
       }
     } catch (err) {
       typing.remove();
+      this._mascot('chat-error');
       this._addChatMessage('bot', 'Sorry, something went wrong: ' + err.message);
     }
   },
@@ -1225,6 +1807,7 @@ const App = {
 
       // Personalized row + dynamic genre rows (best-effort, never block)
       this._loadForYouRow();
+      this._loadRecentlyViewedRow();
       this._loadGenreRows();
     } catch (err) {
       console.warn('Home rows failed to load:', err);
@@ -1246,24 +1829,62 @@ const App = {
     const section = document.getElementById('forYouSection');
     if (!section) return;
     try {
-      const prefs = await API.preferences();
+      const [prefs, saved] = await Promise.all([API.preferences(), API.watchlist()]);
       const topGenres = (prefs.preferred_genres || []).slice(0, 2);
-      if (!topGenres.length) return;
+      if (!topGenres.length) {
+        section.classList.add('hidden');
+        return;
+      }
+      const excludedIds = new Set([
+        ...(prefs.liked_movies || []),
+        ...(prefs.disliked_movies || []),
+        ...(saved.results || []),
+      ].map(movie => String(movie.movie_id ?? '')).filter(Boolean));
+      const excludedTitles = new Set((prefs.disliked_movies || [])
+        .map(movie => String(movie.title || movie.Title || '').trim().toLocaleLowerCase())
+        .filter(Boolean));
       const seen = {};
       const results = [];
       for (const g of topGenres) {
-        const res = await API.movies(12, 'popularity', { genre: g, minVotes: 50 });
-        (res.results || []).forEach(m => {
+        const res = await API.movies(20, 'popularity', { genre: g, minVotes: 50 });
+        (res.results || []).filter(movie =>
+          !excludedIds.has(String(movie.movie_id ?? '')) &&
+          !excludedTitles.has(String(movie.Title || '').trim().toLocaleLowerCase())
+        ).forEach(m => {
           const k = String(m.movie_id);
           if (!seen[k]) { seen[k] = true; results.push(m); }
         });
         if (results.length >= 14) break;
       }
-      if (!results.length) return;
+      if (!results.length) {
+        section.classList.add('hidden');
+        return;
+      }
       this._renderRow('forYouRow', results.slice(0, 14), 'forYouCount');
       section.classList.remove('hidden');
     } catch (err) {
+      section.classList.add('hidden');
       console.warn('For You row failed to load:', err);
+    }
+  },
+
+  // "Recently Viewed" — distinct movies the visitor opened, newest first.
+  // Guest views are shared; signed-in views are account-scoped.
+  async _loadRecentlyViewedRow() {
+    const section = document.getElementById('recentlyViewedSection');
+    if (!section) return;
+    try {
+      const res = await API.recentlyViewed(14);
+      const movies = (res.results || []).slice(0, 14);
+      if (!movies.length) {
+        section.classList.add('hidden');
+        return;
+      }
+      this._renderRow('recentlyViewedRow', movies, 'recentlyViewedCount');
+      section.classList.remove('hidden');
+    } catch (err) {
+      section.classList.add('hidden');
+      console.warn('Recently viewed row failed to load:', err);
     }
   },
 
@@ -1329,19 +1950,17 @@ const App = {
       </section>`;
   },
 
-  // Hero stats (movie count) come from the backend.
+  // Catalogue count shown on the gateway and welcome screen comes from /api.
   async _loadStats() {
     try {
       const info = await API.apiInfo();
       const movies = Number(info.movies_indexed);
-      const moviesEl = document.getElementById('statMovies');
-      const welcomeCount = document.getElementById('welcomeCount');
-      if (moviesEl && !isNaN(movies)) {
-        moviesEl.textContent = movies.toLocaleString();
-      }
-      if (welcomeCount && !isNaN(movies)) {
-        welcomeCount.textContent = movies.toLocaleString();
-      }
+      if (isNaN(movies)) return;
+      const count = movies.toLocaleString();
+      ['gatewayFilmCount', 'welcomeCount'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = count;
+      });
     } catch (err) {
       console.warn('Stats failed to load, keeping defaults:', err);
     }
