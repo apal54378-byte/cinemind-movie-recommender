@@ -8,6 +8,9 @@ env/
 
 # ---- Secrets ----
 .env
+scripts/.rolepw.tmp
+scripts/.rolepw.*
+.pgdata/
 
 # ---- Saved model artifacts (DO NOT commit large files) ----
 # Keep these ignored; place them manually in models/

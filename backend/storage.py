@@ -1,15 +1,15 @@
 """
 ============================================================
-CineMind — Tiny local JSON storage helpers
+CineMind — shared guest-state storage adapter
 ============================================================
-A single place for reading/writing the local JSON "database"
-files (watchlist, preferences, history). No real database is
-used on purpose: this is a college ML project and the data
-footprint is tiny.
+A single place for reading/writing the three shared guest-state
+documents. After Stage 7 import, HTTP requests use PostgreSQL;
+direct module calls and deployments without a database URL use
+the preserved legacy JSON files.
 
-All writes are atomic (temp file + os.replace) and guarded by
-a lock so the app never corrupts a file if two requests hit
-the same file at the same time.
+PostgreSQL updates lock the document row for the full
+read-modify-write operation. JSON fallback writes remain atomic
+and guarded by thread and cross-process locks.
 ============================================================
 """
 
@@ -20,15 +20,72 @@ import os
 import tempfile
 import threading
 import time
+from contextvars import ContextVar
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 # data/ lives next to the project root (one level above backend/).
 _DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
 _locks = {}
 _locks_guard = threading.Lock()
+_guest_db: ContextVar[object | None] = ContextVar("cinemind_guest_db", default=None)
+
+
+def set_guest_db(db):
+    """Bind the request's database session for the shared guest documents."""
+    return _guest_db.set(db)
+
+
+def reset_guest_db(token) -> None:
+    _guest_db.reset(token)
+
+
+def _postgres_guest_db():
+    db = _guest_db.get()
+    if db is None:
+        return None
+    mode = os.getenv("GUEST_STORAGE_BACKEND", "").strip().lower()
+    if mode == "postgres":
+        return db
+    # Auto mode switches only after all three legacy documents have been
+    # imported. The import is atomic, so a partial state is an error.
+    from .models import GuestState
+
+    try:
+        keys = set(
+            db.scalars(
+                select(GuestState.state_key).where(
+                    GuestState.state_key.in_(
+                        {"watchlist.json", "user_preferences.json", "recommendation_history.json"}
+                    )
+                )
+            ).all()
+        )
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+    if not keys:
+        return None
+    required = {"watchlist.json", "user_preferences.json", "recommendation_history.json"}
+    if keys != required:
+        raise RuntimeError("Guest JSON migration is incomplete; refusing mixed storage.")
+    return db
+
+
+def _db_document(db, filename: str):
+    from .models import GuestState
+
+    row = db.get(GuestState, filename)
+    if row is None:
+        raise RuntimeError(
+            f"Guest document '{filename}' is not migrated. "
+            "Run python -m backend.migrate_guest_data first."
+        )
+    return row
 
 
 def _lock_for(path: Path) -> threading.RLock:
@@ -85,6 +142,9 @@ def ensure_data_dir() -> Path:
 
 def load_json(filename: str, default):
     """Read a JSON file, returning `default` if missing or malformed."""
+    db = _postgres_guest_db()
+    if db is not None:
+        return copy.deepcopy(_db_document(db, filename).payload)
     ensure_data_dir()
     path = _DATA_DIR / filename
     try:
@@ -99,6 +159,16 @@ def load_json(filename: str, default):
 
 def save_json(filename: str, payload) -> None:
     """Atomically write a JSON file (never leaves a half-written file)."""
+    db = _postgres_guest_db()
+    if db is not None:
+        row = _db_document(db, filename)
+        row.payload = copy.deepcopy(payload)
+        try:
+            db.commit()
+        except SQLAlchemyError:
+            db.rollback()
+            raise
+        return
     ensure_data_dir()
     path = _DATA_DIR / filename
     with _lock_for(path):
@@ -112,6 +182,29 @@ def update_json(filename: str, default, updater):
     `updater` receives the current JSON value and returns `(new_value, result)`.
     The result is returned to the caller while the updated value is persisted.
     """
+    db = _postgres_guest_db()
+    if db is not None:
+        from .models import GuestState
+
+        try:
+            row = db.scalar(
+                select(GuestState)
+                .where(GuestState.state_key == filename)
+                .with_for_update()
+            )
+            if row is None:
+                raise RuntimeError(
+                    f"Guest document '{filename}' is not migrated. "
+                    "Run python -m backend.migrate_guest_data first."
+                )
+            updated, result = updater(copy.deepcopy(row.payload))
+            row.payload = copy.deepcopy(updated)
+            db.commit()
+            return result
+        except Exception:
+            db.rollback()
+            raise
+
     ensure_data_dir()
     path = _DATA_DIR / filename
     with _lock_for(path):

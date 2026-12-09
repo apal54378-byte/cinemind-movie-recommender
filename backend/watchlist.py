@@ -1,12 +1,11 @@
 """
 ============================================================
-CineMind — Watchlist (local JSON storage)
+CineMind — Watchlist (shared guest / account storage)
 ============================================================
-Stores {movie_id, title, added_at} entries in
-data/watchlist.json. The full movie details (poster, genres…)
-are joined from the real dataset when the watchlist is read,
-so the file itself stays small and the source of truth for
-movie data is always models/movie_metadata.csv.
+Guest entries use the shared guest-state document after import
+(or the legacy JSON fallback). Signed-in entries are stored in
+the account's PostgreSQL rows. Full movie details are joined
+from the local metadata at read time.
 ============================================================
 """
 

@@ -26,6 +26,8 @@ from . import recommendation_engine as engine
 from . import preferences as prefs
 from . import watchlist as watchlist_mod
 from . import mood_detector
+from . import user_context
+from . import chat_slots
 
 # The external AI provider is Groq (official `groq` SDK), configured and
 # created in one place: backend/llm.py. The key is never logged here.
@@ -177,6 +179,40 @@ _EXPLAIN_RE = re.compile(
     r"\b(?:why|explain|reason|reasons|kyun|kyon|kisliye|kis\s+liye|kaise\s+chuna|kyun\s+chuna)\b",
     re.I,
 )
+
+# Vague messages that deserve one clarifying question instead of a guess.
+_CLARIFY_TRIGGERS = re.compile(
+    r"^\s*(?:hi|hello|hey|namaste|"
+    r"(?:kuch|koi|something|anything)(?:\s+(?:batao|bataiye|suggest|recommend|de|do|dikhao))?|"
+    r"(?:movie|movies|film|films)(?:\s+(?:suggest|recommend|batao|chahiye))?|"
+    r"(?:suggest|recommend)(?:\s+(?:me|karo|kardo))?\s*)[!?.,\s]*$",
+    re.I,
+)
+
+# Trivia / factual questions the discovery bot must not hallucinate.
+_TRIVIA_RE = re.compile(
+    r"\b(?:box\s*office|budget|oscars?|"
+    r"imdb|"
+    r"cast|actor|actress|"
+    r"director\s+(?:kaun|kon|kya|hai|hain|tha)|"
+    r"release\s+date|kab\s+release|kitna\s+kamaya|kitni\s+kamai|"
+    r"awards?\s+(?:jeet|jeeti|mil[ie]|kitne|kaun))\b",
+    re.I,
+)
+
+_MOOD_GENRES = {
+    "scary": {"horror"},
+    "fun": {"comedy"},
+    "romantic": {"romance"},
+    "action": {"action"},
+}
+
+_OCCASION_LABELS = {
+    "family": "family",
+    "date": "date night",
+    "friends": "friends",
+    "alone": "solo",
+}
 
 _WHATIF_QUERY_TERMS = {
     "action": "action-packed",
@@ -414,9 +450,38 @@ def _text(value) -> str:
     return str(value)
 
 
-def _local_recommendation_reply(label, recommendations, language, seed=None):
+def _occasion_prefix(slots, language) -> str:
+    occasion = (slots or {}).get("occasion")
+    if not occasion:
+        return ""
+    if language == "hindi":
+        return {
+            "family": "परिवार के साथ ",
+            "date": "डेट नाइट के लिए ",
+            "friends": "दोस्तों के साथ ",
+            "alone": "अकेले देखने के लिए ",
+        }.get(occasion, "")
+    if language == "hinglish":
+        return {
+            "family": "Family ke saath ",
+            "date": "Date night ke liye ",
+            "friends": "Friends ke saath ",
+            "alone": "Akela dekhne ke liye ",
+        }.get(occasion, "")
+    return {
+        "family": "For family time, ",
+        "date": "For date night, ",
+        "friends": "For friends, ",
+        "alone": "For solo watching, ",
+    }.get(occasion, "")
+
+
+def _local_recommendation_reply(label, recommendations, language, seed=None,
+                                slots=None, note=None):
     names = ", ".join(_text(r.get("Title")) for r in recommendations if r.get("Title"))
     if not names:
+        if note:
+            return note
         if language == "hindi":
             return "माफ़ कीजिए, इस अनुरोध के लिए कोई उपयुक्त फ़िल्म नहीं मिली। कृपया कोई और श्रेणी या मूड आज़माएँ।"
         if language == "hinglish":
@@ -424,17 +489,24 @@ def _local_recommendation_reply(label, recommendations, language, seed=None):
         return "Sorry, I couldn't find suitable movies for that request."
 
     seed_title = _text(seed.get("Title")) if seed else None
+    prefix = "" if seed_title else _occasion_prefix(slots, language)
     if language == "hindi":
         if seed_title:
             return f"{seed_title} जैसी फ़िल्में: {names}।"
         hindi_label = _HINDI_LABELS.get(str(label).lower(), label)
+        if prefix:
+            return f"{prefix}ये {hindi_label} फ़िल्में मिलीं: {names}।"
         return f"आपके लिए ये {hindi_label} फ़िल्में मिलीं: {names}।"
     if language == "hinglish":
         if seed_title:
             return f"{seed_title} jaisi movies: {names}."
+        if prefix:
+            return f"{prefix}yeh {label} movies mili hain: {names}."
         return f"Aapke liye yeh {label} movies mili hain: {names}."
     if seed_title:
         return f"Here are some movies similar to {seed_title}: {names}."
+    if prefix:
+        return f"{prefix}here are some {label} movies I found: {names}."
     return f"Here are some {label} movies I found: {names}."
 
 
@@ -550,8 +622,14 @@ def _filter_recommendations(recommendations, exclude_titles) -> list:
 def _load_preferences(enabled: bool):
     if not enabled:
         return None
+    context = user_context.current_user_context()
     try:
-        raw = prefs.get_preferences()
+        if context is not None:
+            raw = dict(context.preferences or {})
+            raw["watchlist"] = list(context.watchlist or [])
+        else:
+            raw = dict(prefs.get_preferences())
+            raw.setdefault("watchlist", [])
     except Exception as exc:
         print(f"[CineMind] Preferences unavailable: {exc}")
         return None
@@ -567,7 +645,9 @@ def _load_preferences(enabled: bool):
         for t in raw.get("preferred_themes", [])
         if str(t).strip()
     }
-    if not genres and not themes:
+    if not genres and not themes and not any(
+        raw.get(key) for key in ("liked_movies", "disliked_movies", "watchlist")
+    ):
         return None
     return {"raw": raw, "genres": genres, "themes": themes}
 
@@ -584,35 +664,91 @@ def _theme_set(row: dict) -> set:
     }
 
 
+_GENRE_ALIASES = {
+    "sci-fi": {"sci-fi", "science fiction", "scifi"},
+    "romance": {"romance", "romantic"},
+    "comedy": {"comedy"},
+    "horror": {"horror"},
+    "action": {"action"},
+    "thriller": {"thriller", "suspense"},
+    "animation": {"animation", "animated"},
+}
+
+
+def _blocked_by_genre(row: dict, excluded) -> bool:
+    genres = _genre_set(row)
+    for term in excluded or []:
+        aliases = {str(term).strip().lower()} | _GENRE_ALIASES.get(
+            str(term).strip().lower(), set()
+        )
+        if genres & aliases:
+            return True
+    return False
+
+
+def _drop_excluded_genres(recommendations, excluded) -> list:
+    if not excluded or not isinstance(recommendations, list):
+        return recommendations
+    return [
+        row for row in recommendations
+        if isinstance(row, dict) and not _blocked_by_genre(row, excluded)
+    ]
+
+
+def _slot_filter_note(language: str, slots: dict) -> str:
+    slots = slots or {}
+    filters = []
+    language_name = chat_slots.LANGUAGE_NAMES.get(slots.get("language"))
+    if language_name:
+        filters.append(language_name)
+    if slots.get("decade"):
+        filters.append(f"{slots['decade']}s")
+    if not filters:
+        filters.append("genre")
+    label = ", ".join(filters)
+
+    if language == "hindi":
+        return (f"इस फ़िल्टर ({label}) के लिए स्थानीय कैटलॉग में उपयुक्त फ़िल्म नहीं मिली। "
+                "फ़िल्टर हटाकर या दूसरी भाषा/दशक आज़माइए।")
+    if language == "hinglish":
+        return (f"Is exact filter ({label}) ke liye local catalogue me suitable match "
+                "nahi mila. Filter hatao ya doosri language/decade try karo.")
+    return (f"I couldn't find a good {label} match in the local catalogue. "
+            "Try removing that filter or pick another language/decade.")
+
+
+def _mood_conflicts_with_exclusions(mood, excluded) -> bool:
+    if not mood or not excluded:
+        return False
+    return bool(_MOOD_GENRES.get(mood.get("mood"), set()) & set(excluded))
+
+
+def _synthetic_slot_mood(slots: dict) -> dict:
+    slots = slots or {}
+    bits = []
+    language_name = chat_slots.LANGUAGE_NAMES.get(slots.get("language"))
+    if language_name:
+        bits.append(language_name)
+    if slots.get("decade"):
+        bits.append(f"{slots['decade']}s")
+    return {
+        "label": " ".join(bits) or "recommended",
+        "query": "movies",
+        "mood": None,
+        "moods": [],
+    }
+
+
 def _personalize_results(recommendations, preference) -> list:
     if not preference or not isinstance(recommendations, list):
         return recommendations
-    scored = []
-    for item in recommendations:
-        if not isinstance(item, dict):
-            continue
-        row = dict(item)
-        genres = _genre_set(row)
-        themes = _theme_set(row)
-        genre_match = len(genres & preference["genres"]) / max(1, len(preference["genres"]))
-        theme_match = len(themes & preference["themes"]) / max(1, len(preference["themes"]))
-        base_value = (
-            row.get("Relevance")
-            if row.get("Relevance") is not None
-            else row.get("Final_Score")
-            if row.get("Final_Score") is not None
-            else row.get("Semantic_Score")
-        )
-        try:
-            base = float(base_value)
-        except (TypeError, ValueError):
-            base = 0.0
-        score = base + 0.25 * genre_match + 0.1 * theme_match
-        row["Preference_Match"] = round(genre_match, 4)
-        row["Personalized_Score"] = round(score, 4)
-        scored.append((score, row))
-    scored.sort(key=lambda pair: pair[0], reverse=True)
-    return [row for _, row in scored]
+    if any(item.get("Personalized_Ranking") for item in recommendations if isinstance(item, dict)):
+        return recommendations
+    return engine.rerank_personalized_candidates(
+        recommendations,
+        user_preferences=preference["raw"],
+        n=len(recommendations),
+    )
 
 
 def _context_seed(history) -> str | None:
@@ -633,15 +769,21 @@ def _context_mood(history):
     return None
 
 
-def _refinement_intent(text: str):
+def _refinement_intent(text: str, slots=None):
     parsed = parse_whatif_phrase(text)
     another = bool(_REFINEMENT_ANOTHER.search(text or ""))
-    if not parsed["adjustments"] and not another:
+    slots = slots or {}
+    has_slot_filter = bool(
+        slots.get("language") or slots.get("decade") or slots.get("exclude_genres")
+    )
+    if not parsed["adjustments"] and not another and not has_slot_filter:
         return None
     return {
         "adjustments": parsed["adjustments"],
         "another": another,
         "seed": parsed["seed"],
+        "slots": slots if has_slot_filter else None,
+        "slots_only": bool(has_slot_filter and not parsed["adjustments"] and not another),
     }
 
 
@@ -655,19 +797,50 @@ def _query_with_adjustments(query: str, adjustments: dict) -> str:
 
 
 def _seed_free_chat(mood: dict, requested_n: int, language: str,
-                    query=None, exclude_titles=None, preference=None) -> dict:
-    limit = min(20, requested_n + len(exclude_titles or []))
+                    query=None, exclude_titles=None, preference=None,
+                    slots=None) -> dict:
+    slots = slots or {}
+    has_filter = bool(slots.get("language") or slots.get("decade"))
+    excluded_genres = slots.get("exclude_genres") or []
+    base_query = chat_slots.build_discovery_query(
+        query or mood["query"], slots
+    )
+    multiplier = 6 if has_filter else 1
+    if has_filter or excluded_genres:
+        limit = min(80, max(requested_n, (requested_n + len(exclude_titles or [])) * multiplier))
+    else:
+        limit = min(20, requested_n + len(exclude_titles or []))
     try:
-        recommendations = engine.discover_movies(query or mood["query"], limit)
+        if has_filter:
+            recommendations = engine.discover_movies(
+                base_query,
+                limit,
+                language=slots.get("language"),
+                decade=slots.get("decade"),
+            )
+        else:
+            recommendations = engine.discover_movies(base_query, limit)
     except Exception as exc:
         print(f"[CineMind] Discovery failed: {exc}")
         recommendations = []
     if not isinstance(recommendations, list):
         recommendations = []
+    recommendations = engine.filter_candidates(
+        recommendations,
+        language=slots.get("language"),
+        decade=slots.get("decade"),
+    )
+    recommendations = _drop_excluded_genres(recommendations, excluded_genres)
     recommendations = _filter_recommendations(recommendations, exclude_titles)
     recommendations = _personalize_results(recommendations, preference)[:requested_n]
+
+    note = None
+    if not recommendations and (has_filter or excluded_genres):
+        note = _slot_filter_note(language, slots)
     return {
-        "reply": _local_recommendation_reply(mood["label"], recommendations, language),
+        "reply": _local_recommendation_reply(
+            mood["label"], recommendations, language, slots=slots, note=note
+        ),
         "source_movie": None,
         "recommendations": recommendations,
     }
@@ -675,8 +848,14 @@ def _seed_free_chat(mood: dict, requested_n: int, language: str,
 
 def _seed_based_refinement_chat(seed: str, adjustments: dict, requested_n: int,
                                 language: str, exclude_titles,
-                                preference=None) -> dict | None:
-    limit = min(20, requested_n + len(exclude_titles or []))
+                                preference=None, slots=None) -> dict | None:
+    slots = slots or {}
+    has_filter = bool(slots.get("language") or slots.get("decade"))
+    excluded_genres = slots.get("exclude_genres") or []
+    if has_filter or excluded_genres:
+        limit = min(80, max(requested_n, (requested_n + len(exclude_titles or [])) * 3))
+    else:
+        limit = min(20, requested_n + len(exclude_titles or []))
     selected = None
     recommendations = []
     if adjustments:
@@ -706,37 +885,111 @@ def _seed_based_refinement_chat(seed: str, adjustments: dict, requested_n: int,
             print(f"[CineMind] Seed refinement failed: {exc}")
     if not isinstance(recommendations, list):
         recommendations = []
+    recommendations = engine.filter_candidates(
+        recommendations,
+        language=slots.get("language"),
+        decade=slots.get("decade"),
+    )
+    recommendations = _drop_excluded_genres(recommendations, excluded_genres)
     recommendations = _filter_recommendations(recommendations, exclude_titles)
     recommendations = _personalize_results(recommendations, preference)[:requested_n]
     if selected is None:
         return None
+    note = None
+    if not recommendations and (has_filter or excluded_genres):
+        note = _slot_filter_note(language, slots)
     return {
-        "reply": _local_recommendation_reply("refined", recommendations, language, selected),
+        "reply": _local_recommendation_reply(
+            "refined", recommendations, language, selected, slots=slots, note=note
+        ),
         "source_movie": selected,
         "recommendations": recommendations,
     }
 
 
+def _refine_needs_mood_reply(language: str, slots: dict) -> dict:
+    excluded = (slots or {}).get("exclude_genres") or []
+    if language == "hindi":
+        reply = ("ठीक है, वह जॉनर हटा दिया। अब बताइए किस मूड में देखना है? "
+                 "जैसे हल्की कॉमेडी, थ्रिलर, या भावुक ड्रामा।")
+    elif language == "hinglish":
+        reply = ("Theek hai, woh genre hata diya. Ab batao kis mood me dekhna hai? "
+                 "Jaise light comedy, thriller, ya emotional drama.")
+    else:
+        reply = ("Got it — I'll skip that genre. What mood should I aim for? "
+                 "Light comedy, thriller, or an emotional drama?")
+    if excluded:
+        reply = reply.replace("that genre", ", ".join(excluded)).replace(
+            "woh genre", ", ".join(excluded)
+        ).replace("वह जॉनर", ", ".join(excluded))
+    return {
+        "reply": reply,
+        "source_movie": None,
+        "recommendations": [],
+        "suggestions": ["Light comedy", "Intense thriller", "Emotional drama", "Action"],
+    }
+
+
 def _refinement_chat(user_message: str, intent: dict, history, requested_n: int,
-                     language: str, exclude_titles, preference=None) -> dict | None:
+                     language: str, exclude_titles, preference=None,
+                     slots=None) -> dict | None:
+    slots = slots or intent.get("slots") or {}
+    excluded = slots.get("exclude_genres") or []
     current_seed = None
     if intent["seed"] and not _is_generic_candidate(intent["seed"]):
         current_seed = _best_title_match(intent["seed"])
     seed = current_seed or _context_seed(history)
-    if seed:
+    if seed and (intent["adjustments"] or intent["another"] or excluded
+                 or slots.get("language") or slots.get("decade")):
         result = _seed_based_refinement_chat(
-            seed, intent["adjustments"], requested_n, language, exclude_titles, preference
+            seed, intent["adjustments"], requested_n, language,
+            exclude_titles, preference, slots=slots,
         )
         if result is not None:
             return result
 
+    current_mood = _seed_free_query(user_message)
+    if current_mood and _mood_conflicts_with_exclusions(current_mood, excluded):
+        current_mood = None
+
+    if intent.get("slots_only"):
+        # "Korean thriller" / "90s comedy": the normal mood path handles it.
+        if seed and (excluded or slots.get("language") or slots.get("decade")):
+            result = _seed_based_refinement_chat(
+                seed, {}, requested_n, language, exclude_titles,
+                preference, slots=slots,
+            )
+            if result is not None:
+                return result
+        if current_mood:
+            return None
+        context_mood = _context_mood(history)
+        if context_mood and not _mood_conflicts_with_exclusions(context_mood, excluded):
+            return _seed_free_chat(
+                context_mood, requested_n, language,
+                exclude_titles=exclude_titles, preference=preference, slots=slots,
+            )
+        if slots.get("language") or slots.get("decade"):
+            return _seed_free_chat(
+                _synthetic_slot_mood(slots), requested_n, language,
+                exclude_titles=exclude_titles, preference=preference, slots=slots,
+            )
+        return _refine_needs_mood_reply(language, slots)
+
     mood = None
     if intent["another"] and not intent["adjustments"]:
-        mood = _seed_free_query(user_message)
+        mood = current_mood
     mood = mood or _context_mood(history)
+    if mood and _mood_conflicts_with_exclusions(mood, excluded):
+        mood = None
     if mood:
         query = _query_with_adjustments(mood["query"], intent["adjustments"])
-        return _seed_free_chat(mood, requested_n, language, query, exclude_titles, preference)
+        return _seed_free_chat(
+            mood, requested_n, language, query, exclude_titles,
+            preference, slots=slots,
+        )
+    if excluded or slots.get("language") or slots.get("decade"):
+        return _refine_needs_mood_reply(language, slots)
     return None
 
 
@@ -745,8 +998,13 @@ def _taste_intent(text: str) -> bool:
 
 
 def _taste_profile_chat(language: str) -> dict:
+    context = user_context.current_user_context()
     try:
-        profile = prefs.build_taste_profile()
+        profile = (
+            prefs.build_taste_profile(context.preferences, context.watchlist)
+            if context is not None
+            else prefs.build_taste_profile()
+        )
     except Exception as exc:
         print(f"[CineMind] Taste profile unavailable: {exc}")
         profile = None
@@ -779,6 +1037,13 @@ def _taste_profile_chat(language: str) -> dict:
         parts.append(f"Liked: {liked}.")
     if disliked:
         parts.append(f"Disliked: {disliked}.")
+    watchlist_genres = ", ".join(
+        str(item.get("name") or "")
+        for item in profile.get("watchlist_genres", [])[:3]
+        if item.get("name")
+    )
+    if watchlist_genres:
+        parts.append(f"Your watchlist leans toward: {watchlist_genres}.")
     if not parts:
         parts.append(f"You've liked {profile.get('total_likes', 0)} movies so far.")
     if language == "hindi":
@@ -799,8 +1064,13 @@ def _preference_recommend_intent(text: str) -> bool:
 
 
 def _preference_recommend_chat(requested_n: int, language: str, exclude_titles) -> dict:
+    context = user_context.current_user_context()
     try:
-        profile = prefs.build_taste_profile()
+        profile = (
+            prefs.build_taste_profile(context.preferences, context.watchlist)
+            if context is not None
+            else prefs.build_taste_profile()
+        )
     except Exception as exc:
         print(f"[CineMind] Taste profile unavailable: {exc}")
         profile = None
@@ -846,11 +1116,21 @@ def _preference_recommend_chat(requested_n: int, language: str, exclude_titles) 
             name = str(item.get("name") or "").strip()
             if name:
                 terms.append(name)
+        for item in profile.get("watchlist_genres", [])[:2]:
+            name = str(item.get("name") or "").strip()
+            if name:
+                terms.append(name)
         if terms:
             try:
                 add_candidates(engine.discover_movies(" ".join(dict.fromkeys(terms)), limit))
             except Exception as exc:
                 print(f"[CineMind] Preference discovery failed: {exc}")
+
+    if not collected:
+        try:
+            add_candidates(engine.discover_movies("popular top rated movies", limit))
+        except Exception as exc:
+            print(f"[CineMind] General recommendation fallback failed: {exc}")
 
     recommendations = _filter_recommendations(collected, exclude_titles)
     recommendations = _personalize_results(recommendations, _load_preferences(True))[:requested_n]
@@ -914,8 +1194,13 @@ def _watchlist_intent(text: str):
 
 
 def _watchlist_chat(intent, requested_n, language, exclude_titles, preference) -> dict:
+    context = user_context.current_user_context()
     try:
-        entries = watchlist_mod.get_watchlist()
+        entries = (
+            context.watchlist
+            if context is not None
+            else watchlist_mod.get_watchlist()
+        )
     except Exception as exc:
         print(f"[CineMind] Watchlist unavailable: {exc}")
         entries = []
@@ -942,8 +1227,13 @@ def _watchlist_chat(intent, requested_n, language, exclude_titles, preference) -
         idx = engine.find_movie(matched)
         row = engine.movie_metadata.iloc[idx].to_dict() if idx is not None else None
         movie_id = row.get("movie_id") if row else None
-        if movie_id is not None:
+        if movie_id is not None and context is None:
             in_list = watchlist_mod.is_in_watchlist(movie_id)
+        elif movie_id is not None:
+            in_list = any(
+                str(entry.get("movie_id")) == str(movie_id)
+                for entry in entries
+            )
         else:
             in_list = any(
                 _normalise_title(_watchlist_entry_title(entry)) == _normalise_title(matched)
@@ -1097,12 +1387,28 @@ def _explain_chat(message, history, exclude_titles, language, preference) -> dic
             query_terms.extend(sorted(preference.get("themes", []))[:2])
         query = " ".join(term for term in dict.fromkeys(query_terms) if term)
         reasons = engine.build_discovery_reasons(query or target, row)
-        if preference:
-            matched = sorted(_genre_set(row) & preference["genres"])
-            if matched:
-                reasons["reasons"].insert(
-                    0, f"Matches genres you've liked before: {', '.join(matched[:3])}."
-                )
+    if preference:
+        matched = sorted(_genre_set(row) & preference.get("genres", set()))
+        if matched:
+            reason = f"Matches genres you've liked before: {', '.join(matched[:3])}."
+            if reason not in reasons["reasons"]:
+                reasons["reasons"].insert(0, reason)
+        raw = preference.get("raw") if isinstance(preference.get("raw"), dict) else {}
+        liked_titles = []
+        for entry in (raw.get("liked_movies") or [])[:5]:
+            if not isinstance(entry, dict):
+                continue
+            try:
+                details = engine.get_movie_details(entry.get("movie_id"))
+            except Exception:
+                details = None
+            liked_title = details.get("Title") if isinstance(details, dict) else None
+            if liked_title and str(liked_title) != str(row.get("Title")):
+                liked_titles.append(str(liked_title))
+        if liked_titles:
+            reason = f"Similar to movies you liked: {', '.join(liked_titles[:2])}."
+            if reason not in reasons["reasons"]:
+                reasons["reasons"].append(reason)
     row["Reasons"] = reasons
     reason_lines = [str(text) for text in reasons.get("reasons", [])[:4]]
     title = str(row.get("Title") or target)
@@ -1115,7 +1421,151 @@ def _explain_chat(message, history, exclude_titles, language, preference) -> dic
     return {"reply": reply, "source_movie": row, "recommendations": [row]}
 
 
-def chat(user_message: str, history=None, exclude_titles=None, personalized=False) -> dict:
+def _needs_clarification(user_message, history, preference, slots,
+                         matched_title, mood) -> bool:
+    value = str(user_message or "").strip()
+    if not value:
+        return True
+    if matched_title or mood:
+        return False
+    slots = slots or {}
+    if slots.get("language") or slots.get("decade") or slots.get("exclude_genres"):
+        return False  # refinement path owns these
+    if _CLARIFY_TRIGGERS.search(value):
+        return True
+    if re.match(r"^\s*(?:suggest|recommend)\b", value, re.I):
+        return True
+    if re.search(r"\b(?:movies?|films?)\b", value, re.I) and len(value.split()) <= 6:
+        return True
+    if not history and not preference and len(value.split()) <= 2:
+        return True
+    return False
+
+
+def _clarify_reply(language, slots=None) -> dict:
+    occasion = (slots or {}).get("occasion")
+    if language == "hindi":
+        lead = {
+            "family": "परिवार के साथ — हल्की कॉमेडी या इंटेंस थ्रिलर?",
+            "date": "डेट नाइट — रोमांटिक हल्की या भावुक?",
+            "friends": "दोस्तों के साथ — कॉमेडी, एक्शन, या थ्रिलर?",
+            "alone": "अकेले — भावुक, माइंड-बेंडिंग, या हल्की?",
+        }.get(occasion, "ज़रूर — मूड क्या है? फ़ैमिली, डेट नाइट, दोस्त, या अकेले? और हल्का या इंटेंस?")
+    elif language == "hinglish":
+        lead = {
+            "family": "Family ke saath — light comedy ya intense thriller?",
+            "date": "Date night — romantic light ya emotional?",
+            "friends": "Friends ke saath — comedy, action, ya thriller?",
+            "alone": "Akela — emotional, mind-bending, ya light?",
+        }.get(occasion, "Bilkul — mood kya hai? Family, date night, friends, ya akela? Aur light ya intense?")
+    else:
+        lead = {
+            "family": "Family time — light comedy or an intense thriller?",
+            "date": "Date night — romantic and light, or emotional?",
+            "friends": "With friends — comedy, action, or thriller?",
+            "alone": "Solo — emotional, mind-bending, or light?",
+        }.get(occasion, "Sure — what's the vibe? Family, date night, friends, or solo? And light or intense?")
+    return {
+        "reply": lead,
+        "source_movie": None,
+        "recommendations": [],
+        "intent": "clarify",
+        "suggestions": [
+            "Family ke saath",
+            "Date night",
+            "Friends ke saath",
+            "Akela hoon",
+            "Light comedy",
+            "Intense thriller",
+        ],
+    }
+
+
+def _trivia_intent(text: str) -> bool:
+    return bool(_TRIVIA_RE.search(text or ""))
+
+
+def _trivia_reply(language: str) -> dict:
+    if language == "hindi":
+        reply = ("मैं मूवी डिस्कवरी असिस्टेंट हूँ, ट्रिविया नहीं बताता। "
+                 "कास्ट/डिटेल्स के लिए मूवी कार्ड खोलें, या मूड/जॉनर बताएं "
+                 "तो मैं रिकमेंडेशन दूँगा।")
+    elif language == "hinglish":
+        reply = ("Main movie discovery assistant hoon, trivia nahi batata. "
+                 "Cast/details ke liye movie card kholo, ya mood/genre batao "
+                 "to main recommendation dunga.")
+    else:
+        reply = ("I'm a movie discovery assistant — I don't handle cast, "
+                 "box-office, or trivia. Open a movie card for details, or tell "
+                 "me a mood/genre and I'll recommend something.")
+    return {
+        "reply": reply,
+        "source_movie": None,
+        "recommendations": [],
+        "intent": "general",
+        "suggestions": [
+            "Suggest something funny",
+            "Best sci-fi movies",
+            "Hidden gems",
+        ],
+    }
+
+
+def _recommendation_refs(recommendations) -> list:
+    """Small, JSON-safe references the client can send back next turn."""
+    refs = []
+    for item in recommendations or []:
+        if not isinstance(item, dict):
+            continue
+        movie_id = item.get("movie_id")
+        title = item.get("Title") or item.get("title")
+        if movie_id is None and not title:
+            continue
+        refs.append({
+            "movie_id": str(movie_id) if movie_id is not None else None,
+            "title": str(title or ""),
+        })
+        if len(refs) >= 10:
+            break
+    return refs
+
+
+def _finalize_chat_result(result, language, user_message, last_recommendations, slots):
+    """Attach the optional contract fields without breaking old callers."""
+    if not isinstance(result, dict):
+        result = {"reply": str(result or "")}
+    result.setdefault("reply", "")
+    result.setdefault("source_movie", None)
+    recommendations = result.get("recommendations")
+    if not isinstance(recommendations, list):
+        recommendations = []
+        result["recommendations"] = recommendations
+    result.setdefault("intent", "general")
+
+    context = result.get("context")
+    if not isinstance(context, dict):
+        context = {}
+    context.setdefault("language", language)
+    refs = _recommendation_refs(recommendations)
+    if refs:
+        context["last_recommendations"] = refs
+    elif last_recommendations:
+        context["last_recommendations"] = list(last_recommendations)[:10]
+    source = result.get("source_movie")
+    if isinstance(source, dict) and source.get("Title"):
+        context.setdefault("source_title", str(source["Title"]))
+    if slots:
+        context.setdefault("slots", slots)
+    result["context"] = context
+
+    suggestions = result.get("suggestions")
+    if not isinstance(suggestions, list):
+        result["suggestions"] = []
+    return result
+
+
+def chat(user_message: str, history=None, exclude_titles=None, personalized=False,
+         last_recommendations=None) -> dict:
     """
     Process a chatbot message.
 
@@ -1123,42 +1573,79 @@ def chat(user_message: str, history=None, exclude_titles=None, personalized=Fals
       {
         "reply": "<natural-language text>",
         "source_movie": {...} | None,
-        "recommendations": [ {...}, ... ]
+        "recommendations": [ {...}, ... ],
+
+        # optional contract fields (backward compatible)
+        "intent": "mood_recommend" | "title_recommend" | ...,
+        "suggestions": ["..."],
+        "context": {"last_recommendations": [...], "language": "...", ...}
       }
     """
-    history = [str(h) for h in (history or []) if str(h).strip()][-5:]
-    exclude_titles = [str(t) for t in (exclude_titles or []) if str(t).strip()][:20]
+    history = [str(h)[:500] for h in (history or []) if str(h).strip()][-5:]
+    exclude_titles = [str(t)[:300] for t in (exclude_titles or []) if str(t).strip()][:20]
+    last_recommendations = [
+        {
+            "movie_id": (
+                str(item.get("movie_id"))[:64]
+                if item.get("movie_id") is not None else None
+            ),
+            "title": str(item.get("title") or item.get("Title") or "")[:300],
+        }
+        for item in (last_recommendations or [])
+        if isinstance(item, dict)
+    ][:10]
     preference = _load_preferences(personalized)
 
     # 1. Extract intent (title + count) — NO AI call for this.
     language = _detect_language(user_message)
     requested_n = _extract_count(user_message)
     title_candidate = _extract_title(user_message)
+    slots = chat_slots.extract_slots(user_message)
+
+    def finish(result, intent):
+        if isinstance(result, dict):
+            result.setdefault("intent", intent)
+        return _finalize_chat_result(
+            result, language, user_message, last_recommendations, slots
+        )
 
     watchlist_intent = _watchlist_intent(user_message)
     if watchlist_intent:
-        return _watchlist_chat(
-            watchlist_intent, requested_n, language, exclude_titles, preference
+        return finish(
+            _watchlist_chat(
+                watchlist_intent, requested_n, language, exclude_titles, preference
+            ),
+            "watchlist",
         )
 
     if _explain_intent(user_message):
-        return _explain_chat(
-            user_message, history, exclude_titles, language, preference
+        return finish(
+            _explain_chat(
+                user_message, history, exclude_titles, language, preference
+            ),
+            "explain",
         )
 
     if _taste_intent(user_message):
-        return _taste_profile_chat(language)
+        return finish(_taste_profile_chat(language), "taste")
 
     if _preference_recommend_intent(user_message):
-        return _preference_recommend_chat(requested_n, language, exclude_titles)
+        return finish(
+            _preference_recommend_chat(requested_n, language, exclude_titles),
+            "preference_recommend",
+        )
 
-    intent = _refinement_intent(user_message)
+    intent = _refinement_intent(user_message, slots)
     if intent:
         refined = _refinement_chat(
-            user_message, intent, history, requested_n, language, exclude_titles, preference
+            user_message, intent, history, requested_n, language,
+            exclude_titles, preference, slots=slots,
         )
         if refined is not None:
-            return refined
+            return finish(refined, "refine")
+
+    if _trivia_intent(user_message):
+        return finish(_trivia_reply(language), "general")
 
     matched_title = None
     if title_candidate and not _is_generic_candidate(title_candidate):
@@ -1181,31 +1668,59 @@ def chat(user_message: str, history=None, exclude_titles=None, personalized=Fals
                 matched_title, requested_n
             )
         if selected is None:
-            return {
+            return finish({
                 "reply": _movie_not_found_reply(matched_title, language),
                 "source_movie": None,
                 "recommendations": [],
-            }
+            }, "title_recommend")
         # 3. AI only writes a friendly summary of the REAL results.
         reply = _ai_summarize(user_message, selected, recommendations, language)
-        return {
+        return finish({
             "reply": reply,
             "source_movie": selected,
             "recommendations": recommendations,
-        }
+        }, "title_recommend")
 
     mood = _seed_free_query(user_message)
     if mood:
-        return _seed_free_chat(
+        result = _seed_free_chat(
             mood,
             requested_n,
             language,
             exclude_titles=exclude_titles,
             preference=preference,
+            slots=slots,
         )
+        result["context"] = {
+            "mood": mood.get("mood"),
+            "moods": mood.get("moods", []),
+            "slots": slots,
+        }
+        return finish(result, "mood_recommend")
+
+    if slots.get("occasion"):
+        result = _seed_free_chat(
+            _synthetic_slot_mood(slots),
+            requested_n,
+            language,
+            exclude_titles=exclude_titles,
+            preference=preference,
+            slots=slots,
+        )
+        result["context"] = {"slots": slots}
+        return finish(result, "mood_recommend")
+
+    if _needs_clarification(
+        user_message, history, preference, slots, matched_title, mood
+    ):
+        return finish(_clarify_reply(language, slots), "clarify")
 
     reply = _ai_general_reply(user_message, language)
-    return {"reply": reply, "source_movie": None, "recommendations": []}
+    return finish({
+        "reply": reply,
+        "source_movie": None,
+        "recommendations": [],
+    }, "general")
 
 
 def _ai_general_reply(user_message: str, language=None) -> str:

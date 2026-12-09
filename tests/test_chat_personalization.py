@@ -3,6 +3,7 @@ from unittest import mock
 
 from backend import app as app_module
 from backend import chatbot
+from backend.user_context import UserContext, reset_user_context, set_user_context
 
 
 def _row(title, genre, score):
@@ -85,7 +86,11 @@ class ChatPersonalizationTests(unittest.TestCase):
     def test_seed_request_uses_personalized_engine_when_preferences_exist(self):
         result = chatbot.chat("movies like Interstellar", personalized=True)
         self.personal.assert_called_once_with(
-            "Interstellar", 5, {"preferred_genres": ["Action"], "preferred_themes": []}
+            "Interstellar", 5, {
+                "preferred_genres": ["Action"],
+                "preferred_themes": [],
+                "watchlist": [],
+            }
         )
         self.local.assert_not_called()
         self.assertEqual(result["recommendations"][0]["Title"], "Personalized Pick")
@@ -115,6 +120,31 @@ class ChatPersonalizationTests(unittest.TestCase):
         self.assertEqual(result["recommendations"][0]["Title"], "Comedy Pick")
         self.assertNotIn("Preference_Match", result["recommendations"][0])
 
+    def test_personalized_chat_candidates_never_include_a_disliked_movie(self):
+        preference = {
+            "raw": {"disliked_movies": [{"movie_id": "blocked-id"}]},
+            "genres": set(),
+            "themes": set(),
+        }
+        results = chatbot._personalize_results([
+            {"movie_id": "blocked-id", "Title": "Disliked Pick", "Genre": "Horror", "Relevance": 1.0},
+            {"movie_id": "allowed-id", "Title": "Allowed Pick", "Genre": "Drama", "Relevance": 0.8},
+        ], preference)
+        self.assertEqual([row["Title"] for row in results], ["Allowed Pick"])
+
+    def test_personalized_chat_uses_only_the_bound_users_watchlist(self):
+        context = UserContext(
+            user_id=23,
+            preferences={"preferred_genres": [], "liked_movies": []},
+            watchlist=[{"movie_id": "account-movie", "title": "Account Movie"}],
+        )
+        token = set_user_context(context)
+        try:
+            preference = chatbot._load_preferences(True)
+        finally:
+            reset_user_context(token)
+        self.assertEqual(preference["raw"]["watchlist"], context.watchlist)
+
 
 class ChatPersonalizationRequestTests(unittest.TestCase):
     def test_app_forwards_personalized_flag(self):
@@ -132,6 +162,7 @@ class ChatPersonalizationRequestTests(unittest.TestCase):
             history=[],
             exclude_titles=[],
             personalized=False,
+            last_recommendations=[],
         )
         self.assertEqual(result, response)
 

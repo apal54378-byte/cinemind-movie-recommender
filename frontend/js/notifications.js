@@ -18,13 +18,13 @@ const Notifications = (() => {
   function show(message, type = 'info', duration = 3500) {
     const el = document.createElement('div');
     const colors = {
-      info:    'rgba(109,94,252,0.95)',
+      info:    'rgba(229,9,20,0.95)',
       success: 'rgba(34,197,94,0.95)',
-      error:   'rgba(239,68,68,0.95)',
+      error:   'rgba(183,7,16,0.97)',
     };
     el.style.cssText =
       `padding:12px 20px;border-radius:10px;color:#fff;font-size:13px;` +
-      `font-family:'Poppins',sans-serif;font-weight:500;` +
+      `font-family:'Inter',system-ui,sans-serif;font-weight:500;` +
       `background:${colors[type] || colors.info};box-shadow:0 8px 24px rgba(0,0,0,0.3);` +
       `opacity:0;transform:translateY(10px);transition:all 0.3s;max-width:90vw;`;
     el.textContent = message;

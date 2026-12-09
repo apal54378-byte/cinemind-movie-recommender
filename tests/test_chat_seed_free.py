@@ -37,7 +37,9 @@ class SeedFreeChatTests(unittest.TestCase):
         self.addCleanup(self.completion_patch.stop)
 
     def _assert_envelope(self, result):
-        self.assertEqual(set(result), {"reply", "source_movie", "recommendations"})
+        self.assertTrue(
+            {"reply", "source_movie", "recommendations"}.issubset(result)
+        )
         self.assertIsNone(result["source_movie"])
 
     def _assert_language(self, reply, language):
@@ -126,13 +128,14 @@ class SeedFreeChatTests(unittest.TestCase):
         self.assertIn("Maaf karo", result["reply"])
         self.completion.assert_not_called()
 
-    def test_ambiguous_message_stays_on_general_fallback(self):
+    def test_ambiguous_message_asks_clarifying_question(self):
         result = chatbot.chat("hello")
         self.discover.assert_not_called()
         self.completion.assert_not_called()
         self._assert_envelope(result)
         self.assertEqual(result["recommendations"], [])
-        self.assertIn("movie", result["reply"].lower())
+        self.assertEqual(result.get("intent"), "clarify")
+        self.assertTrue(result.get("suggestions"))
 
     def test_counts_ignore_numbers_inside_titles(self):
         self.assertEqual(chatbot._extract_count("3 comedy movies"), 3)

@@ -1,8 +1,10 @@
 """
 ============================================================
-CineMind — User preferences & feedback (local JSON)
+CineMind — User preferences & feedback
 ============================================================
-Likes / dislikes are stored in data/user_preferences.json:
+Guest likes/dislikes use shared guest state after import (or
+the legacy JSON fallback); signed-in feedback is account-scoped
+in PostgreSQL. Both expose the same preference document shape:
 
     {
         "liked_movies": [...],
@@ -113,8 +115,20 @@ def _profile_counts(entries, kind: str) -> Counter:
     return counts
 
 
-def build_taste_profile(prefs=None) -> dict:
-    data = prefs if isinstance(prefs, dict) else get_preferences()
+def build_taste_profile(prefs=None, watchlist=None) -> dict:
+    """Derive an explainable taste summary from current interaction records.
+
+    Likes and dislikes remain explicit feedback. Watchlist genres are
+    reported separately as softer interest so saving a movie cannot be
+    mistaken for rating it positively.
+    """
+    if isinstance(prefs, dict):
+        data = prefs
+    else:
+        data = get_preferences()
+    # Keep the original one-argument API compatible with guest callers.
+    # Authenticated callers may supply their already-scoped watchlist.
+    watchlist = watchlist if isinstance(watchlist, list) else []
     liked = data.get("liked_movies", [])
     disliked = data.get("disliked_movies", [])
     liked = liked if isinstance(liked, list) else []
@@ -142,28 +156,129 @@ def build_taste_profile(prefs=None) -> dict:
 
     liked_titles = _profile_titles(liked)
     disliked_titles = _profile_titles(disliked)
-    genre_items = [{"name": g, "count": c} for g, c in genres.most_common(8)]
-    theme_items = [{"name": t, "count": c} for t, c in themes.most_common(8)]
+    disliked_genres = _profile_counts(disliked, "genre")
+    disliked_themes = _profile_counts(disliked, "theme")
+    genre_items = _distribution_items(genres)
+    theme_items = _distribution_items(themes)
+    avoided_genre_items = _distribution_items(disliked_genres)
+    avoided_theme_items = _distribution_items(disliked_themes)
+    watchlist_genres = _profile_counts(watchlist, "genre")
+    watchlist_genre_items = _distribution_items(watchlist_genres)
+    most_liked_movies = _profile_movie_summaries(liked)
+    disliked_movies = _profile_movie_summaries(disliked)
+
+    clauses = []
+    if genre_items:
+        clauses.append(
+            "You tend to like " + ", ".join(item["name"] for item in genre_items[:3])
+        )
+    if avoided_genre_items:
+        clauses.append(
+            "you have disliked " + ", ".join(item["name"] for item in avoided_genre_items[:2])
+        )
+    if not clauses and (liked or disliked):
+        clauses.append("Your profile reflects your movie ratings")
+    if watchlist_genre_items:
+        clauses.append(
+            "your watchlist leans toward "
+            + ", ".join(item["name"] for item in watchlist_genre_items[:2])
+        )
+    summary = "; ".join(clauses) + "." if clauses else (
+        "Rate a few movies or add films to your watchlist to build your taste profile."
+    )
+
     return {
         "total_likes": len([e for e in liked if isinstance(e, dict)]),
         "total_dislikes": len([e for e in disliked if isinstance(e, dict)]),
+        "total_watchlist": len([e for e in watchlist if isinstance(e, dict)]),
         "liked_titles": liked_titles[:8],
         "disliked_titles": disliked_titles[:8],
+        "most_liked_movies": most_liked_movies,
+        "disliked_movies": disliked_movies,
         "genres": genre_items,
         "themes": theme_items,
-        "has_data": bool(liked_titles or disliked_titles or genre_items or theme_items),
+        "avoided_genres": avoided_genre_items,
+        "avoided_themes": avoided_theme_items,
+        "watchlist_genres": watchlist_genre_items,
+        "summary": summary,
+        "has_data": bool(
+            liked_titles or disliked_titles or genre_items or theme_items
+            or watchlist_genre_items or watchlist
+        ),
     }
+
+
+def _distribution_items(counts: Counter) -> list:
+    """Return deterministic genre/theme counts and share of tagged entries."""
+    total = sum(counts.values())
+    if not total:
+        return []
+    return [
+        {
+            "name": name,
+            "count": count,
+            "share": round(count * 100.0 / total, 1),
+        }
+        for name, count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))[:8]
+    ]
+
+
+def _profile_movie_summaries(entries: list) -> list:
+    """Return recent explicit movie ratings with metadata from the local catalogue."""
+    movies = []
+    seen = set()
+    for entry in reversed(entries):
+        if not isinstance(entry, dict) or entry.get("movie_id") is None:
+            continue
+        movie_id = str(entry["movie_id"])
+        if movie_id in seen:
+            continue
+        seen.add(movie_id)
+        row = engine.get_movie_details(movie_id)
+        if not row:
+            continue
+        movies.append({
+            "movie_id": movie_id,
+            "title": str(row.get("Title") or ""),
+            "genres": engine.genre_list(row.get("Genre")),
+        })
+        if len(movies) >= 8:
+            break
+    return movies
+
+
+def make_preferences(liked_movies=None, disliked_movies=None) -> dict:
+    """Build a preferences payload from explicit liked/disliked entries.
+
+    This is the same shape as the JSON storage files and is reused by the
+    PostgreSQL-backed user data layer, so derived genres/themes never drift
+    between guest and authenticated storage.
+    """
+    prefs = dict(PREFS_DEFAULT)
+    prefs["liked_movies"] = [
+        dict(entry) for entry in (liked_movies or []) if isinstance(entry, dict)
+    ]
+    prefs["disliked_movies"] = [
+        dict(entry) for entry in (disliked_movies or []) if isinstance(entry, dict)
+    ]
+    _recompute_tags(prefs)
+    return prefs
+
+
+def with_stats(prefs: dict) -> dict:
+    """Attach the small derived counters the UI reads."""
+    data = dict(prefs or {})
+    stats = {
+        "total_likes": len(data.get("liked_movies", [])),
+        "total_dislikes": len(data.get("disliked_movies", [])),
+        "preferred_genre_count": len(data.get("preferred_genres", [])),
+    }
+    return {**data, "stats": stats}
 
 
 def get_preferences() -> dict:
     """Current preferences with a few derived stats for the UI."""
-    prefs = _load()
-    stats = {
-        "total_likes": len(prefs.get("liked_movies", [])),
-        "total_dislikes": len(prefs.get("disliked_movies", [])),
-        "preferred_genre_count": len(prefs.get("preferred_genres", [])),
-    }
-    return {**prefs, "stats": stats}
+    return with_stats(_load())
 
 
 def add_feedback(movie_id, action: str) -> dict:

@@ -117,14 +117,37 @@
   .modal-info h2 { font-size: 26px; }
   .modal-poster { width: 150px; height: 225px; }
 
-  .chat-panel-inner { width: 100%; }
-  .chat-header { padding: 16px 16px 14px; }
-  .chat-messages { padding: 16px; }
-  .chat-input-row { padding: 12px; }
+  .chat-panel-inner { width: 100%; height: 100dvh; max-height: 100dvh; }
+  .chat-header { padding: 14px 14px 12px; }
+  .chat-messages { padding: 14px; overscroll-behavior: contain; }
+  .chat-input-row { padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px)); }
   .chat-movies { grid-template-columns: 1fr 1fr; gap: 6px; }
 
-  .back-home-fab { bottom: 18px; left: 16px; padding: 11px 16px 11px 14px; font-size: 12.5px; }
+  .mascot-launcher {
+    width: 66px;
+    height: 76px;
+    padding: 5px 4px 4px;
+    border-radius: 18px;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    right: calc(16px + env(safe-area-inset-right, 0px));
+  }
+  body.has-compare-dock .compare-dock {
+    bottom: calc(102px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .back-home-fab { bottom: calc(18px + env(safe-area-inset-bottom, 0px)); left: 16px; padding: 11px 16px 11px 14px; font-size: 12.5px; }
   .back-home-fab span { font-size: 12.5px; }
+}
+
+/* ---- Tablet mascot sizing ---- */
+@media (max-width: 900px) and (min-width: 601px) {
+  .mascot-launcher {
+    width: 74px;
+    height: 84px;
+    border-radius: 20px;
+    bottom: 20px;
+    right: 20px;
+  }
 }
 
 /* ---- Very small phones ---- */
@@ -137,6 +160,7 @@
   .hero-info h2 { font-size: 24px; }
   .brand-hero-title { font-size: 31px; }
   .chat-personalize-label { display: none; }
+  .chat-brand-info h3 .chat-brand-role { font-size: 11px; }
 }
 
 /* ---- Feature nav + tool modal responsiveness ---- */
@@ -250,4 +274,64 @@
     gap: 6px;
     padding-top: 18px;
   }
+}
+
+/* ---------- Authentication responsive ---------- */
+@media (max-width: 900px) {
+  .auth-area { order: 2; margin-left: auto; }
+  .chat-toggle { margin-left: 0; }
+  .auth-signin { padding: 9px 11px; font-size: 11.5px; }
+}
+@media (max-width: 600px) {
+  .auth-user { max-width: 132px; padding-left: 10px; }
+  .auth-modal .auth-card { padding: 28px 20px 22px; }
+  .auth-head h2 { font-size: 22px; }
+}
+@media (max-width: 760px) {
+  .auth-gateway {
+    grid-template-columns: 1fr;
+    align-content: center;
+    gap: 0;
+    padding: 32px 25px;
+  }
+  .auth-gateway-brand { margin-bottom: clamp(45px, 9vh, 78px); }
+  .auth-gateway h1 { max-width: 450px; font-size: clamp(42px, 11vw, 58px); }
+  .auth-gateway-card > p { font-size: 14px; }
+  .auth-gateway-actions { width: 100%; }
+  .auth-gateway-foot { margin-top: 32px; }
+  .auth-gateway-art { position: absolute; right: -100px; bottom: -95px; width: 300px; opacity: .38; pointer-events: none; }
+}
+
+@media (max-width: 420px) {
+  .auth-gateway { padding: 26px 21px; }
+  .auth-gateway-brand { margin-bottom: 55px; }
+  .auth-gateway h1 { font-size: 42px; }
+  .auth-gateway-card > p { max-width: 330px; font-size: 13px; }
+}
+
+@media (max-width: 680px) {
+  .profile-content-grid { grid-template-columns: 1fr; }
+  .profile-hero { align-items: flex-start; flex-wrap: wrap; }
+  .profile-edit-button { margin-left: auto; }
+  .profile-form-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 440px) {
+  .profile-hero { gap: 11px; padding: 14px; }
+  .profile-avatar-large { width: 50px; height: 50px; flex-basis: 50px; border-radius: 16px; font-size: 25px; }
+  .profile-hero-copy h3 { font-size: 18px; }
+  .profile-hero-copy .modal-kicker { letter-spacing: .06em; }
+  .profile-edit-button { width: 100%; }
+  .profile-stat-grid { gap: 7px; }
+  .profile-stat-card { padding: 12px 10px; }
+  .profile-stat-card strong { font-size: 21px; }
+  .profile-recent-list { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 600px) {
+  .settings-panel { padding: 14px; }
+  .settings-page-heading h3 { font-size: 22px; }
+  .settings-tabs { width: 100%; }
+  .settings-tab { flex: 1; }
+  .security-form > .btn, .settings-danger-button { width: 100%; }
 }

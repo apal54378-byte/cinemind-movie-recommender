@@ -244,6 +244,7 @@ class IntentPrecedenceTests(unittest.TestCase):
         with mock.patch.object(chatbot.prefs, "build_taste_profile", return_value=profile), \
              mock.patch.object(chatbot.engine, "get_recommended_movie_details", return_value=_movies("Pref A")) as seed_recs, \
              mock.patch.object(chatbot.engine, "discover_movies") as discover, \
+             mock.patch.object(chatbot, "_load_preferences", return_value=None), \
              mock.patch.object(chatbot.llm, "chat_completion") as completion:
             result = chatbot.chat("meri pasand ke according movies suggest karo")
         seed_recs.assert_called_once_with("Interstellar", 5)

@@ -35,13 +35,15 @@ CineMind recommends films based on the *meaningful content* of a movie's plot de
 |---------|-------------|
 | Semantic search & recommendations | FAISS nearest-neighbour retrieval with cosine similarity scores |
 | Curated home page | Hero carousel, Trending Now, Top Rated, New Releases, Hidden Gems, Around the World, Fan Favorites, and daily-rotating genre rows |
-| Personalized "Made for You" row | Ranks movies from genres you have liked |
+| Personalized recommendations | Re-ranks local FAISS candidates using liked-movie embeddings, preferred genres, weaker watchlist affinity, hard dislike exclusions, and genre/semantic diversity |
+| Personalized "Made for You" row | Uses account or guest preferences and skips already rated or saved movies |
 | Movie detail modal | Full local metadata with Like / Dislike, Watchlist, Compare, More Like This, and deterministic "why recommended" explanations |
 | Compare tool | Side-by-side comparison of 2–3 movies with pairwise cosine similarity |
 | Recommendation Lab | Six tools in one workspace: AI Discovery, What-If, Watchlist, Preferences, Insights, History |
 | What-If re-ranking | Adjust attribute sliders (action, romance, emotion, sci-fi, comedy, seriousness) or type a phrase such as *"like Inception but more action"* |
 | Chatbot | Extracts intent from plain language, queries the local engine, and optionally phrases the reply via the Groq API |
-| Local persistence | Watchlists, preferences, and activity history stored safely as JSON in `data/` |
+| User profile | Private taste dashboard with feedback counts, genre distributions, liked/disliked summaries, watchlist interests, account dates, recent recommendations, and editable profile details |
+| Local persistence | Shared guest state in PostgreSQL after migration; original JSON remains in `data/` as a recovery copy |
 
 ---
 
@@ -104,7 +106,7 @@ All three artifacts share the same row order. On startup the engine verifies ali
 │                                                                                     │
 │  backend/recommendation_engine.py   loads .npy / .bin / .csv once, FAISS logic      │
 │  backend/chatbot.py                 intent extraction, AI reply orchestration       │
-│  backend/storage.py                 atomic JSON read/write helpers (→ data/)        │
+│  backend/storage.py                 shared guest state adapter (PostgreSQL / JSON)  │
 └──────────────────────────────────────────────────────────────────────────────────────┘
         │
         ▼
@@ -132,7 +134,7 @@ For the full internal walkthrough — sequence diagrams, startup/fallback paths 
 | ML / retrieval | Sentence Transformers (`all-MiniLM-L6-v2`), FAISS, NumPy, pandas |
 | Frontend | Plain HTML, CSS, JavaScript (no build step, no bundler) |
 | Chatbot | Groq API via the official `groq` Python SDK (`openai/gpt-oss-120b`) |
-| Storage | Atomic JSON files under `data/` |
+| Storage | PostgreSQL 18 for accounts and shared guest state; original guest JSON is retained as a backup |
 
 > **Note:** The core recommendation engine loads pre-computed embeddings from disk and does not need `sentence-transformers`. AI Discovery uses `sentence-transformers` to embed query text when available; if the package or model cannot load, it falls back to the deterministic keyword/theme ranker. The dependency is included in `requirements.txt` for the semantic path.
 
@@ -150,7 +152,16 @@ CineMind/
 │   ├── watchlist.py              # Watchlist persistence
 │   ├── preferences.py            # Like/dislike → derived genres & themes
 │   ├── insights.py               # Activity log and aggregated statistics
-│   ├── storage.py                # Atomic JSON read/write helpers
+│   ├── storage.py                # PostgreSQL shared guest-state adapter + JSON fallback
+│   ├── db.py                     # SQLAlchemy engine, sessions, declarative base
+│   ├── models.py                 # PostgreSQL ORM models (users, sessions, ...)
+│   ├── init_db.py                # Safe schema creation / checks for dev + test DBs
+│   ├── migrate_guest_data.py     # One-time shared guest JSON → PostgreSQL import
+│   ├── security.py               # Argon2 hashing, tokens, CSRF, policy checks
+│   ├── auth.py                   # /auth API, session dependencies, CSRF guard
+│   ├── profile.py                # authenticated profile dashboard + editing API
+│   ├── user_context.py           # Request-scoped chatbot context (ContextVar)
+│   ├── user_data.py              # User-scoped watchlist/preferences/activity
 │   └── __init__.py
 ├── frontend/
 │   ├── index.html                # Application shell
@@ -159,6 +170,7 @@ CineMind/
 │   │   └── responsive.css        # Mobile / tablet breakpoints
 │   └── js/
 │       ├── api.js                # Central fetch wrapper (single API access point)
+│       ├── auth.js               # Sign in / register / sign out UI
 │       ├── app.js                # UI logic: search, rows, modal, compare, lab, chat
 │       ├── utils.js              # Formatters and safe HTML escaping
 │       └── notifications.js      # Toast notifications
@@ -174,7 +186,17 @@ CineMind/
 │   └── CineMind.ipynb            # Training + artifact export pipeline
 ├── tests/
 │   ├── test_chatbot_groq.py      # Groq provider, client lifecycle, chatbot fallbacks
-│   └── test_targeted_fixes.py    # Sentence-model loading, discovery paths, storage locking
+│   ├── test_targeted_fixes.py    # Sentence-model loading, discovery paths, storage locking
+│   ├── test_auth.py              # Registration, login, sessions, cookies, CSRF
+│   ├── test_account_security.py  # Password rotation, session revocation, deletion
+│   ├── test_authorization.py     # Cross-user isolation and authorization
+│   ├── test_user_data.py         # PostgreSQL user-data service behaviour
+│   ├── test_profile.py           # Profile privacy, validation, taste dashboard, and scoped recommendation context
+│   ├── test_taste_profile.py     # Request-time taste analysis for likes/dislikes/watchlist
+│   ├── test_personalized_recommendations.py # Ranking, dislike filtering, weights, diversity, standard-path compatibility
+│   ├── test_profile_frontend.py  # Profile UI/API contract and safe dynamic rendering
+│   ├── test_guest_behavior.py    # Guest JSON paths stay isolated from accounts
+│   └── db_support.py             # Test-only DB guard, engine override, cleanup
 ├── .env.example                  # Environment variable template
 ├── .env                          # Local configuration (gitignored)
 ├── requirements.txt
@@ -189,6 +211,7 @@ CineMind/
 ### Prerequisites
 
 - **Python 3.9+** (3.10 or 3.11 recommended)
+- **PostgreSQL 18** for accounts and per-user data (guests do not need it)
 - The three model artifacts in `models/` (see [The three model artifacts](#the-three-model-artifacts))
 
 > **Important:** `.gitignore` excludes `models/`, `data/`, and `.env`, so these are never committed. Copy the artifacts into `models/` locally after cloning.
@@ -277,12 +300,60 @@ Environment variables (`.env`):
 
 | Variable | Default | Description |
 |----------|---------|-------------|
+| `DATABASE_URL` | *(required for accounts and migrated guest state)* | PostgreSQL URL used by the app (e.g. `postgresql+psycopg://.../cinemind`) |
+| `TEST_DATABASE_URL` | *(required for DB tests)* | Separate test database; must end in `_test` |
+| `SESSION_COOKIE_NAME` | `cinemind_session` | HttpOnly session cookie name |
+| `SESSION_MAX_AGE_SECONDS` | `604800` | Server-side session lifetime (7 days) |
+| `COOKIE_SECURE` | `false` in development; always `true` in production | Local HTTP setting; production cookies are forced Secure |
+| `CSRF_SECRET` / `SECRET_KEY` | *(random per process)* | Stable key for CSRF token derivation; set it in production |
+| `GUEST_STORAGE_BACKEND` | `auto` | `auto` uses PostgreSQL after all guest documents are imported; `postgres` requires the migration to be complete |
+| `ALLOWED_ORIGINS` | local hosts | Comma-separated CORS origins (credentials are enabled) |
 | `GROQ_API_KEY` | *(empty — fallback replies)* | Groq API key for the chatbot |
 | `GROQ_MODEL` | `openai/gpt-oss-120b` | Groq-hosted chat model id |
 | `GROQ_BASE_URL` | *(Groq SDK default)* | Optional API base URL override (proxy / gateway) |
 | `GROQ_TIMEOUT` | `30` | Per-request timeout in seconds |
 | `HOST` | `127.0.0.1` | Bind host (used with `python -m backend.app`) |
 | `PORT` | `8000` | Bind port |
+| `PUBLIC_BASE_URL` | `http://127.0.0.1:8000` | Absolute URL used to build verification/reset links in email |
+| `SMTP_HOST` | *(empty)* | SMTP relay; when empty, development logs links instead of mailing |
+| `SMTP_PORT` | `587` | SMTP port |
+| `SMTP_USER` / `SMTP_PASSWORD` | *(empty)* | SMTP credentials (login is skipped when the user is empty) |
+| `SMTP_FROM` | `SMTP_USER` | From address for transactional mail |
+| `SMTP_STARTTLS` / `SMTP_SSL` | `true` / `false` | TLS mode for the SMTP connection |
+| `RATE_LIMIT_<SCOPE>_LIMIT` | see `.env.example` | Sliding-window attempt ceiling per scope |
+| `RATE_LIMIT_<SCOPE>_WINDOW_SECONDS` | see `.env.example` | Window length for that scope |
+
+### Database setup (accounts)
+
+Browsing, search, recommendations and the chatbot work without an account. Creating an account or saving a watchlist/preferences while signed in uses PostgreSQL.
+
+```bash
+# Create tables + case-insensitive unique indexes (safe to re-run)
+python -m backend.init_db
+
+# Import the shared guest JSON documents after checking their contents
+python -m backend.migrate_guest_data
+
+# Check the test database too, without changing data
+python -m backend.init_db --test --check
+
+# Import the guest documents into the separate test database when needed
+python -m backend.migrate_guest_data --test
+```
+
+`init_db` never drops or rewrites existing data. It refuses to add the case-insensitive indexes if duplicate emails/usernames already exist and reports them instead. The guest import is additive and idempotent: it stores the three shared documents in `guest_state` without a `user_id` and leaves the original JSON files untouched. After import, HTTP guest requests use PostgreSQL; direct legacy module calls and deployments without a database URL continue to use JSON. The preserved JSON is a pre-migration recovery snapshot; do not switch a database-enabled deployment back to that stale snapshot after guest requests have changed. `.env` is git-ignored; never commit real database passwords or secrets.
+
+The profile schema update is additive: init_db adds nullable full_name, bio, last_login_at and email_verified_at fields plus an avatar_key default for existing users, and creates the `email_tokens` table. Run python -m backend.init_db before using profile, verification or password-reset endpoints on an existing installation. Profile avatars use a fixed server-validated icon set; arbitrary image URLs and uploads are rejected. Email is read-only; changing it requires a fresh verification flow. Recently viewed films are tracked per account (and per guest) from detail views and surfaced on the home page and in the profile.
+
+### Email verification and password reset
+
+- **Optional delivery.** With `SMTP_HOST` set, verification and reset mail is sent over SMTP. Otherwise, in development the one-time link is written to the server log under the `cinemind.email` logger — never to an HTTP response. In production an unconfigured relay logs a warning and skips the mail.
+- **Single use, hashed.** Only a SHA-256 hash of each token is stored in `email_tokens`; tokens expire (24h for verification, 1h for reset) and are consumed atomically. Password reset revokes every existing session and clears the caller's cookies.
+- **No account enumeration.** `POST /auth/password-reset/request` always returns the same message and status whether or not the email exists.
+
+### Rate limiting
+
+Login, registration, password reset, token confirmation and verification resend use a dependency-free sliding-window limiter (`backend/rate_limit.py`) keyed by client IP (`X-Forwarded-For` when present) and, for login/reset, also by email. Exceeding a bucket returns `429` with a `Retry-After` header. The limiter is **process-local** — a multi-worker or multi-instance deployment should add a shared limiter (reverse proxy or Redis) in front of it.
 
 The chatbot uses the **official Groq Python SDK** (`groq`). No other provider is used: if Groq is not configured or unreachable, the chatbot returns a deterministic local reply built from the local engine's results and never silently switches providers.
 
@@ -322,11 +393,26 @@ Then open `http://127.0.0.1:8021`; the frontend and API are served by that same 
 
 | Method | Endpoint | Query / Body | Description |
 |--------|----------|--------------|-------------|
+| GET | /profile | — | Authenticated account profile and user-scoped taste/activity summary |
+| PATCH | /profile | full_name, username, bio, avatar_key | Update current account profile (CSRF required) |
 | GET | `/` | — | Serves the frontend UI |
 | GET | `/api` | — | Health check + movie count + embedding dimension |
-| GET | `/movies` | `limit`, `sort_by`, `genre`, `lang`, `not_lang`, `min_votes` | Catalogue batches for home rows |
+| POST | `/auth/register` | `{"email","username","password"}` | Create account + set session cookies |
+| POST | `/auth/login` | `{"email","password"}` | Sign in + set session cookies |
+| POST | `/auth/logout` | — | Revoke session (requires CSRF header) |
+| GET | `/auth/me` | — | Current account + CSRF token |
+| GET | `/auth/sessions` | — | Safe session metadata for the current account |
+| POST | `/auth/change-password` | `current_password`, `new_password`, `confirm_password` | Reauthenticate, change hash, rotate current session and revoke prior sessions |
+| POST | `/auth/logout-all` | — | Revoke all current-account sessions (CSRF required) |
+| POST | `/auth/delete-account` | `current_password`, `confirmation` | Reauthenticate and delete account-owned records (CSRF required) |
+| POST | `/auth/verify-email/confirm` | `{"token"}` | Consume a verification token and mark the email verified |
+| POST | `/auth/verify-email/resend` | — | Re-send the verification link for the signed-in account (CSRF required) |
+| POST | `/auth/password-reset/request` | `{"email"}` | Send a reset link if the account exists (generic response) |
+| POST | `/auth/password-reset/confirm` | `token`, `new_password`, `confirm_password` | Set a new password, revoke all sessions |
+| GET | `/movies` | `limit`, `offset`, `sort_by`, `genre`, `lang`, `not_lang`, `min_votes` | Paged catalogue batches; response includes `total`, `offset`, `limit`, `has_more` |
+| GET | `/recently-viewed` | — | Recently viewed films for the signed-in account (or guest) |
 | GET | `/search` | `q=title` | Local, case-insensitive title search |
-| POST | `/recommend` | `{"movie","n","personalized"}` | FAISS recommendations (`n ≤ 20`) |
+| POST | `/recommend` | `{"movie","n","personalized":false}` | Standard FAISS recommendations by default; signed-in personalized ranking when true (`n ≤ 20`) |
 | GET | `/movie/{movie_id}` | — | Full local movie details |
 | POST | `/chat` | `{"message"}` | Chatbot (local engine + optional AI reply) |
 | GET | `/watchlist` | — | Watchlist entries enriched with live metadata |
@@ -343,7 +429,40 @@ Then open `http://127.0.0.1:8021`; the frontend and API are served by that same 
 
 **`sort_by` values for `/movies`:** `popularity` (default), `rating`, `title`, `newest`, `favorites` (most votes), `gems` (high rating, low popularity).
 
+### Authentication and isolation
+
+- Sessions use an **HttpOnly, SameSite=Lax** cookie; only a SHA-256 hash of the session token is stored in PostgreSQL. Production always sets `Secure`; local HTTP development can leave `COOKIE_SECURE=false`.
+- The CSRF token is returned by `/auth/me`, `/auth/login` and `/auth/register` and must be sent as `X-CSRF-Token` on authenticated state-changing requests. It is kept in memory by the frontend, never in `localStorage`.
+- Authenticated watchlist, preferences, insights and activity are scoped to the logged-in `user_id`. Guest watchlist, preferences and activity live in shared PostgreSQL `guest_state` documents with no `user_id`; accounts never see guest data and guests never see account data. The source JSON files remain unchanged as a recovery copy.
+- `personalized=true` on `/recommend` or `/chat` requires a signed-in account and returns `401` for guests.
+- The profile endpoint and personalized ranker load preferences, watchlist, and activity with the authenticated account's `user_id`; request data never accepts a client-supplied owner id. Guest storage stays on its existing separate legacy path.
+- Passwords are hashed with Argon2id and must be 8–128 characters with at least one letter and one digit. Email and username uniqueness is case-insensitive at the database level.
+- Password changes require the current password and matching confirmation, reject reusing the current password, rotate the current session, and revoke all previous sessions. Session listings reveal only device text and timestamps, never token hashes.
+- Account deletion requires the current password, CSRF validation, and the exact confirmation text `DELETE MY ACCOUNT`. It deletes the account and its cascading sessions, watchlist, preferences, and activity from the active database. Guests receive `401` and cannot trigger account deletion; shared guest state and CineMind movie/model assets are untouched. Database backups, if configured by the operator, remain subject to their separate backup-retention schedule.
+
 Every response is passed through a JSON cleaner that converts pandas/NumPy values and `NaN` into plain JSON-safe types.
+
+### Personalized recommendation ranking
+
+The standard `personalized=false` `/recommend` path still returns the existing FAISS ordering and is the API default. Signed-in browsing in the frontend requests `personalized=true`; authenticated `/chat` personalization uses the same scoped interaction signals. Personalized candidates still come from the existing FAISS or local discovery candidate generator. No model is retrained and no artifact is modified.
+
+The weighted score before diversity adjustment is:
+
+| Signal | Weight | Meaning |
+|---|---:|---|
+| Candidate relevance | 0.40 | Seed-movie cosine similarity from FAISS; seed-free chat uses the local discovery relevance score |
+| Similarity to explicit likes | 0.30 | Mean of the candidate's top three positive cosine similarities (negative values clipped to zero) against the user's liked-movie embeddings |
+| Preferred genres | 0.15 | Fraction of the candidate's genres matching genres derived from explicit likes |
+| Selected-movie genre overlap | 0.10 | Fraction of candidate genres shared with the selected seed; zero for seed-free discovery |
+| Watchlist similarity | 0.05 | Mean of the candidate's top three positive cosine similarities (negative values clipped to zero) against the user's saved-movie embeddings |
+
+Disliked movies are hard-filtered. Already liked and watchlisted titles are also omitted to avoid suggesting items already rated or saved. The engine searches an expanded FAISS candidate pool, then greedily selects results with a diversity adjustment of `0.12 × max(0.65 × embedding similarity + 0.35 × genre Jaccard overlap)` against already selected results. When alternatives exist, no primary genre exceeds `ceil(requested count × 0.50)`. A diversity cap is not applied when it would leave no alternatives. These values are named constants in `backend/recommendation_engine.py` and are covered by ranking tests; they are starting weights, not a claim of measured production relevance improvement.
+
+The `Reasons` block reports only ranking signals that applied: semantic or discovery relevance, liked-movie similarity, preferred/seed genre matches, watchlist similarity, and diversity selection. `Score_Contributions` exposes weighted contributions and the diversity adjustment. The original `Semantic_Similarity`, `Genre_Match`, and `Preference_Match` fields remain available for clients.
+
+### Profile taste data
+
+Authenticated `GET /profile` returns a `taste_summary` derived on each request from that account's current feedback and watchlist. It includes `total_likes`, `total_dislikes`, `total_watchlist`, `genres` and `themes` as `{name, count, share}` distributions, `most_liked_movies`, `disliked_movies`, `avoided_genres`, `avoided_themes`, `watchlist_genres`, `summary`, and `has_data`. Empty fields are empty arrays or zero counts; no sample statistics are inserted. The frontend renders this API result with an explicit empty state, and profile-load failures remain visible as an error state.
 
 ### Chat response shape
 
@@ -381,7 +500,7 @@ curl -X POST http://127.0.0.1:8000/what-if \
 ## Usage Guide
 
 1. **Search a movie.** Type a title in the search bar and press Enter. If there is exactly one match it loads immediately; otherwise click a result card. The hero shows the selected movie with "More Like This" cards below.
-2. **Browse home rows.** The carousel auto-scrolls through the most popular films. Curated rows (Trending, Top Rated, New Releases, Hidden Gems, Around the World, Fan Favorites) plus genre rows and the personalized "Made for You" row (once you like a movie) fill the rest of the page.
+2. **Browse home rows.** The carousel auto-scrolls through the most popular films. Curated rows (Trending, Top Rated, New Releases, Hidden Gems, Around the World, Fan Favorites) plus genre rows and the personalized "Made for You" row (once you like a movie) fill the rest of the page. The row skips movies already liked, disliked, or saved.
 3. **Open a movie.** Click any card to open the details modal with local metadata and actions: Watchlist, Like / Dislike, Compare (up to 3 movies in the floating dock), and More Like This.
 4. **Recommendation Lab.** Open the lab (top-right flask icon) to try AI Discovery ("emotional sci-fi movies about space"), What-If sliders (seed "Interstellar"), Watchlist, Preferences, Insights, and History.
 5. **Chat with the bot.** Click Chat and try "Suggest 5 movies like Interstellar", "Give me 3 movies similar to Avengers", or "Recommend movies like Titanic".
@@ -393,7 +512,7 @@ curl -X POST http://127.0.0.1:8000/what-if \
 ### `backend/app.py` (FastAPI)
 
 - Serves the whole frontend: `index.html` at `/`, and also mounts `/static`, `/css`, `/js` so a plain IDE live-preview of `frontend/` works too.
-- **CORS middleware** allows any origin.
+- **CORS middleware** allows the origins listed in `ALLOWED_ORIGINS` (credentials enabled).
 - `/movies` supports `sort_by=popularity|rating|title|newest|favorites|gems` plus `genre`, `lang`, `not_lang` and `min_votes` filters — this powers the carousel, all curated rows, the personalized "Made for You" row and the genre rows.
 - `/what-if` accepts six integer attribute weights plus an optional `phrase`; NLP phrases from `chatbot.parse_whatif_phrase` are merged into the weights.
 - `/compare` accepts 2–3 ids/titles and, for a pair, computes a cosine `Pair_Similarity` from the existing embeddings.
@@ -412,7 +531,7 @@ Module-level code runs **once** when the app first imports it: it resolves `mode
 | `get_recommended_movie_details(title, n)` | FAISS top-n similar movies with similarity score + reasons |
 | `search_movies(query, limit)` | case-insensitive substring title search |
 | `more_like_this(movie_id, n)` | same FAISS path keyed on `movie_id` |
-| `recommend_personalized(title, n, prefs)` | blended score `0.5·semantic + 0.3·genre + 0.2·pref` |
+| `recommend_personalized(title, n, prefs)` | FAISS candidate generation plus weighted taste scoring, hard dislike filtering, user-specific liked/watchlist similarity, and diversity-aware reranking |
 | `what_if_recommendations(title, weights, n)` | FAISS neighbourhood re-ranked with attribute weights |
 | `discover_movies(query, limit)` | grounded discovery (embedding search if available, else keyword fallback) |
 | `build_reasons(query, candidate, prefs)` | deterministic "why recommended" factors/reasons |
@@ -441,29 +560,29 @@ The single place where the chatbot's external provider is configured and created
 
 ### `backend/storage.py`
 
-A tiny, dependency-free JSON store used by the other modules:
+A shared guest-state adapter used by the other modules:
 
-- `load_json(filename, default)` — missing or malformed files return the default.
-- `save_json(...)` — **atomic** writes (temp file + `os.replace`) guarded by a per-file lock and a cross-process lock, so concurrent requests cannot corrupt a file.
-- `update_json(...)` — an atomic read-modify-write under both locks, which prevents lost updates when multiple processes write the same file.
+- After migration, HTTP guest requests read/write the shared PostgreSQL `guest_state` documents, with row locks for updates.
+- Direct legacy module calls and deployments without a database URL continue to use JSON files.
+- JSON fallback writes remain atomic (temp file + `os.replace`) and protected by thread and cross-process file locks.
 - `now_iso()` — ISO-8601 UTC timestamps.
-- Files live in `data/` (auto-created), one level above `backend/`.
+- Original source documents remain unchanged in `data/` as a recovery copy.
 
 ### `backend/watchlist.py`
 
-- Stores `{movie_id, title, added_at}` entries in `data/watchlist.json`.
+- Stores `{movie_id, title, added_at}` entries in the shared guest document or in a signed-in user's PostgreSQL watchlist.
 - `add_to_watchlist` ignores duplicates (returns `added:false`) and raises `LookupError` for unknown ids.
 - `get_watchlist()` **enriches** each entry with live metadata from `movie_metadata.csv` — the JSON file stays small and the dataset remains the single source of truth.
 
 ### `backend/preferences.py`
 
-- Stores likes/dislikes in `data/user_preferences.json`.
+- Stores guest likes/dislikes in shared guest state and signed-in likes/dislikes in that user's PostgreSQL preferences.
 - After every `like`/`dislike`, `_recompute_tags` **derives** `preferred_genres`, `preferred_themes` and `favorite_genres` (with counts) from the liked movies using real dataset genres — never invented categories.
 - Liking a movie removes it from dislikes, and vice-versa.
 
 ### `backend/insights.py`
 
-- Logs activity to `data/recommendation_history.json` (capped at 500 entries): `search`, `recommend`, `discovery`, `whatif`, `feedback`.
+- Logs guest activity in shared guest state and signed-in activity in PostgreSQL (capped at 500 entries): `search`, `recommend`, `discovery`, `whatif`, `feedback`.
 - `get_insights()` aggregates totals, favourite genres (from preferences), most-searched genres, recently recommended titles and the last 20 activity events. Best-effort — logging never breaks a request.
 
 ---
@@ -508,27 +627,73 @@ All user-visible strings pass through `Utils.esc()`, and missing posters fall ba
 5. **Alignment safety** — metadata, embeddings, and FAISS must have identical row counts; the app refuses to start otherwise.
 6. **JSON-safe responses** — pandas/NumPy natives and `NaN` are normalized before returning to the browser.
 7. **Deterministic explanations** — `build_reasons` is pure rule-based logic; no LLM is consulted to justify a recommendation.
-8. **Safe local persistence** — all user data is written atomically to `data/`; a malformed JSON file degrades to defaults instead of crashing a request.
+8. **Safe guest persistence** — migrated shared guest documents use PostgreSQL; original JSON files remain intact for recovery and JSON-only deployments.
+9. **User data isolation** — account-owned data is scoped by `user_id`; shared guest state has no `user_id` and never mixes with account data.
+
+---
+
+## Deployment
+
+A minimal container setup is included:
+
+| File | Purpose |
+|------|---------|
+| `Dockerfile` | Python 3.12 image, non-root user, `/api` healthcheck, dependency layer caching |
+| `docker-compose.yml` | `app` + PostgreSQL 16 with a health-gated startup |
+| `scripts/docker-entrypoint.sh` | Waits for the database, runs `backend.init_db`, then starts uvicorn |
+| `.dockerignore` | Keeps `.env`, `data/`, `tests/`, notebooks and caches out of the image |
+
+```bash
+# Build and start the app + database
+docker compose up --build
+
+# Then open http://localhost:8000
+```
+
+Set these in a local (git-ignored) `.env` before a real deployment:
+
+- `ENV=production`, `COOKIE_SECURE=true` and a long, stable `CSRF_SECRET`.
+- `ALLOWED_ORIGINS` — your real HTTPS origin(s).
+- `PUBLIC_BASE_URL` — the public URL used in verification/reset links.
+- `SMTP_HOST`/`SMTP_*` — otherwise verification/reset email is skipped in production.
+- `POSTGRES_PASSWORD` — the compose default is a placeholder.
+
+The image copies `models/` (about 30 MB of embeddings + FAISS + metadata) so it runs fully offline. For public traffic, terminate TLS at a reverse proxy, and add a shared rate limiter (proxy or Redis) because the built-in limiter is per process.
+
+---
+
+## Evaluation
+
+`scripts/evaluate_recommendations.py` measures ranking quality proxies over a spread of seed movies without needing per-user ground truth:
+
+```bash
+.venv\\Scripts\\python.exe scripts/evaluate_recommendations.py --k 10 --samples 200
+.venv\\Scripts\\python.exe scripts/evaluate_recommendations.py --json report.json
+```
+
+It reports mean genre overlap, genre diversity, semantic similarity, and precision/recall/nDCG@k against a "shares a genre with the seed" pseudo-relevance judgement. The pure metric helpers live in `backend/evaluation.py` and are unit-tested; the script only reads the existing artifacts and never retrains.
 
 ---
 
 ## Testing
 
-The test suite uses `unittest` with mocks only — no network access and no real API key required. It covers the Groq provider and client lifecycle, error mapping and key-safety, the chatbot fallbacks (including "never invents movies"), Sentence-model lazy loading and discovery paths, and storage atomic-write / cross-process locking.
+The suite uses `unittest`; provider/model tests use mocks and require no network access or real API key. PostgreSQL-backed authentication, guest migration and isolation tests use only the separate test database.
+
+Authentication, migration and isolation tests use the separate `TEST_DATABASE_URL` database only. They refuse to run against a database whose name does not end in `_test`, reset test users and shared guest-state rows, and clean up after themselves. Set `TEST_DATABASE_URL` in `.env` before running the full suite.
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-Expected result:
+Expected result (current suite):
 
 ```
-Ran 39 tests in 1.344s
+Ran 167 tests in ~40s
 
 OK
 ```
 
-> The tests exercise the modules directly; they do not spin up the live HTTP layer.
+> The original module tests still call route functions directly. The newer auth/authorization tests drive the HTTP layer with `TestClient` and the dedicated test database.
 
 ---
 
@@ -545,13 +710,14 @@ OK
 | `.env` values ignored | `python-dotenv` missing from an old environment — `pip install -r requirements.txt` (installs it) or `pip install python-dotenv`, then restart |
 | `No module named 'groq'` | Run `python -m pip install -r requirements.txt` in the same interpreter/venv used to start the server |
 | Preferences / watchlist not saving | The `data/` directory is auto-created next to `backend/` on first write; verify it exists |
-| CORS errors | All origins are allowed; if they persist, ensure you hit `127.0.0.1:8000` (some setups differ between `localhost` and `127.0.0.1`) |
+| CORS errors | Only configured origins are allowed now. Add the correct origin to `ALLOWED_ORIGINS` and use the same hostname (`localhost` vs `127.0.0.1`) as the page |
 
 ---
 
 ## Documentation
 
 - [`PROJECT_STRUCTURE.md`](PROJECT_STRUCTURE.md) — internal architecture: startup/initialization, request workflows (recommendation, AI Discovery, chatbot), Mermaid diagrams, storage, error/fallback paths, and a request-tracing guide.
+- [`CHATBOT_FEATURES.md`](CHATBOT_FEATURES.md) — chatbot feature roadmap and implementation guide: current flow, shared foundation, per-feature specs (occasion concierge, clarifying questions, feedback actions, onboarding, compare, voice), API/test changes, and phased rollout.
 - `notebook/CineMind.ipynb` — end-to-end notebook: TF-IDF baseline → Sentence Transformer + FAISS, with artifact export.
 
 ---
